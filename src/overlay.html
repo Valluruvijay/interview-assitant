@@ -694,7 +694,7 @@ strong { font-weight:600; color:var(--accent); }
       
       <!-- Live In-Interview Model Quick-Switcher (Alt+M or Click) -->
       <div class="model-picker" id="modelPicker">
-        <button class="model-btn" id="overlayModelSelect" onclick="toggleModelMenu()" title="Switch AI Model on the fly during interview (Alt+M)">🟢 Gemini 3.8 Flash</button>
+        <button class="model-btn" id="overlayModelSelect" onclick="toggleModelMenu()" title="Switch AI Model on the fly during interview (Alt+M)">🟢 Gemini 4 Hydrogen</button>
         <div class="model-menu" id="modelMenu" style="display:none;"></div>
       </div>
 
@@ -860,7 +860,7 @@ function showOverlayToast(text) {
 const OVERLAY_MODELS = [
   { value: 'cerebras:qwen-3.8-27b', label: '⚡ Cerebras (Qwen 3.8 27B)' },
   { value: 'cerebras:gpt-oss-120b', label: '🧠 Cerebras (GPT-OSS 120B)' },
-  { value: 'gemini2:gemini-3.8-flash', label: '🟢 Gemini 3.8 Flash' },
+  { value: 'gemini2:gemini-4-hydrogen', label: '🟢 Gemini 4 Hydrogen' },
   { value: 'chatgpt:gpt-6-luna', label: '⚡ GPT-6 Luna (Fast)' },
   { value: 'deepseek:deepseek-reasoner', label: '🧠 DeepSeek Reasoner' },
   { value: 'deepseek:deepseek-flash', label: '🔷 DeepSeek 4.1 Flash (1017)' },
