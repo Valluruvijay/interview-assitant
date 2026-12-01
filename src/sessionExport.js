@@ -1,4 +1,22 @@
+const fs = require('fs');
+const path = require('path');
 const { escapeHtml, renderMarkdown } = require('./markdownRenderer');
+
+const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
+
+function loadScreenshotDataUri(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return '';
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size > MAX_INLINE_IMAGE_BYTES) return '';
+    const ext = path.extname(filePath).toLowerCase();
+    const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+    const b64 = fs.readFileSync(filePath).toString('base64');
+    return `data:${mime};base64,${b64}`;
+  } catch (_) {
+    return '';
+  }
+}
 
 function computeItemDuration(item, lastTimeMs) {
   let duration = item.durationSec;
@@ -56,9 +74,17 @@ function buildSessionReportHtml(session) {
     const durBadge = res.duration ? `<span class="badge">⏱️ ${escapeHtml(String(res.duration))}s</span>` : '';
     const answerHtml = renderMarkdown(item.answer || '');
     const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
-    const shotNote = shotPaths.length
-      ? `<div class="shot-meta">📸 Attached screenshot(s): ${shotPaths.map(p => escapeHtml(p)).join(', ')}</div>`
-      : '';
+    const shotBlocks = shotPaths.map((p, sIdx) => {
+      const dataUri = loadScreenshotDataUri(p);
+      if (!dataUri) {
+        return `<div class="shot-meta">📸 Screenshot Part ${sIdx + 1} unavailable (${escapeHtml(path.basename(p))})</div>`;
+      }
+      return `<div class="shot-card">
+        <div class="shot-caption">📸 Screenshot${shotPaths.length > 1 ? ` · Part ${sIdx + 1}` : ''}</div>
+        <img class="shot-img" src="${dataUri}" alt="Captured question screenshot" />
+      </div>`;
+    }).join('');
+    const shotNote = shotBlocks ? `<div class="shot-gallery">${shotBlocks}</div>` : '';
 
     return `
       <div class="card">
@@ -163,6 +189,33 @@ function buildSessionReportHtml(session) {
     color: #047857;
     margin-top: 5px;
     word-break: break-all;
+  }
+  .shot-gallery {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .shot-card {
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    background: #ffffff;
+    padding: 6px;
+    page-break-inside: avoid;
+  }
+  .shot-caption {
+    font-size: 10px;
+    font-weight: 700;
+    color: #047857;
+    margin-bottom: 4px;
+  }
+  .shot-img {
+    display: block;
+    max-width: 100%;
+    max-height: 440px;
+    object-fit: contain;
+    border-radius: 4px;
+    margin: 0 auto;
   }
   .a-box {
     padding: 10px 12px;

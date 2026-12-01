@@ -1497,6 +1497,25 @@ ipcRenderer.on('show-question', (_, qData) => {
   qBubble.appendChild(qLabel);
   qBubble.appendChild(qContent);
 
+  if (typeof qData === 'object' && qData && Array.isArray(qData.screenshots) && qData.screenshots.length > 0) {
+    const shotWrap = document.createElement('div');
+    shotWrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;margin-top:6px;';
+    qData.screenshots.forEach((src, sIdx) => {
+      if (typeof src !== 'string' || !src.startsWith('data:image/')) return;
+      const img = document.createElement('img');
+      img.src = src;
+      img.alt = 'Captured screen ' + (sIdx + 1);
+      img.title = 'Click to expand / collapse screenshot';
+      img.style.cssText = 'width:100%;max-height:130px;object-fit:contain;border-radius:6px;border:1px solid rgba(29,158,117,0.35);background:#000;cursor:pointer;';
+      img.onclick = (e) => {
+        e.stopPropagation();
+        img.style.maxHeight = img.style.maxHeight === 'none' ? '130px' : 'none';
+      };
+      shotWrap.appendChild(img);
+    });
+    if (shotWrap.children.length > 0) qBubble.appendChild(shotWrap);
+  }
+
   activeQTimerBadge = qTimerBadge;
 
   // Answer bubble

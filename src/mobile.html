@@ -388,6 +388,37 @@
     font-weight: 700;
     cursor: pointer;
   }
+  .shot-strip {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+  }
+  .shot-thumb {
+    width: 100%;
+    max-height: 180px;
+    object-fit: contain;
+    border-radius: 7px;
+    border: 1px solid rgba(29, 158, 117, 0.35);
+    background: #000;
+    cursor: zoom-in;
+  }
+  .img-zoom-modal {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.92);
+    z-index: 1200;
+    display: none;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+  }
+  .img-zoom-modal img {
+    max-width: 100%;
+    max-height: 92vh;
+    object-fit: contain;
+    border-radius: 8px;
+  }
 </style>
 </head>
 <body>
@@ -441,6 +472,9 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
+<div class="img-zoom-modal" id="imgZoomModal" onclick="this.style.display='none'">
+  <img id="imgZoomTarget" alt="Zoomed screenshot" />
+</div>
 
 <script>
 const params = new URLSearchParams(window.location.search);
@@ -678,6 +712,29 @@ function createOrUpdatePair(pairData, jumpOnCreate = true) {
     qBody.textContent = pairData.question || '';
     qBubble.appendChild(qLabel);
     qBubble.appendChild(qBody);
+
+    if (Array.isArray(pairData.screenshots) && pairData.screenshots.length > 0) {
+      const strip = document.createElement('div');
+      strip.className = 'shot-strip';
+      pairData.screenshots.forEach((src, sIdx) => {
+        if (typeof src !== 'string' || !src.startsWith('data:image/')) return;
+        const img = document.createElement('img');
+        img.className = 'shot-thumb';
+        img.src = src;
+        img.alt = 'Captured screen ' + (sIdx + 1);
+        img.onclick = () => {
+          const modal = $('imgZoomModal');
+          const full = $('imgZoomTarget');
+          if (modal && full) {
+            full.src = src;
+            modal.style.display = 'flex';
+          }
+        };
+        strip.appendChild(img);
+      });
+      if (strip.children.length > 0) qBubble.appendChild(strip);
+    }
+
     wrapper.appendChild(qBubble);
 
     let ansEl = null;

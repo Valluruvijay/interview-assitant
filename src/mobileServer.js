@@ -83,6 +83,12 @@ function createMobileMirror(options = {}) {
     if (state.pairs.length > MAX_PAIRS) {
       state.pairs.splice(0, state.pairs.length - MAX_PAIRS);
     }
+    const imageCutoff = state.pairs.length - 20;
+    for (let i = 0; i < imageCutoff; i++) {
+      if (state.pairs[i] && state.pairs[i].screenshots && state.pairs[i].screenshots.length > 0) {
+        state.pairs[i].screenshots = [];
+      }
+    }
   }
 
   function broadcast(payload) {
@@ -321,6 +327,9 @@ function createMobileMirror(options = {}) {
     const qText = (typeof qData === 'object' && qData && qData.question) ? qData.question : String(qData || '');
     const intent = (typeof qData === 'object' && qData && qData.intent) ? qData.intent : '';
     const startTime = (typeof qData === 'object' && qData && qData.startTime) ? qData.startTime : Date.now();
+    const screenshots = (typeof qData === 'object' && qData && Array.isArray(qData.screenshots))
+      ? qData.screenshots.filter(s => typeof s === 'string' && s.startsWith('data:image/'))
+      : [];
 
     state.interviewerInterim = '';
     state.pendingQuestion = null;
@@ -331,6 +340,7 @@ function createMobileMirror(options = {}) {
       question: qText,
       intent,
       startTime,
+      screenshots,
       answer: '',
       done: false,
       rejected: false,
