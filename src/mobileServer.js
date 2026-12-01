@@ -15,6 +15,8 @@ const MAX_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_DATA_URI_CHARS = 5 * 1024 * 1024;
 const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
 const MAX_STAGED_SHOTS = 6;
+const MAX_PAIR_ANSWER_CHARS = 48000;
+const CHUNK_BATCH_MS = 45;
 const ALLOWED_ACTIONS = new Set([
   'ask', 'ask-staged', 'trigger-answer', 'send-pending', 'discard-pending',
   'capture-screen', 'capture-screen-stage', 'clear-staged-shots',
@@ -310,6 +312,8 @@ function createMobileMirror(options = {}) {
       });
 
       s.once('error', (err) => reject(err));
+      s.keepAliveTimeout = 10000;
+      s.headersTimeout = 15000;
       s.listen(targetPort, '0.0.0.0', () => resolve(s));
     });
   }
@@ -411,6 +415,7 @@ function createMobileMirror(options = {}) {
 
   async function stop() {
     enabled = false;
+    flushChunkBuffer();
     authFailures.clear();
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
@@ -446,7 +451,33 @@ function createMobileMirror(options = {}) {
   }
 
   // ── State Event Ingestion (called from main.js IPC handlers) ──
+  let pendingChunkPairId = null;
+  let pendingChunkText = '';
+  let pendingChunkTtft = null;
+  let pendingChunkTimer = null;
+
+  function flushChunkBuffer() {
+    if (pendingChunkTimer) {
+      clearTimeout(pendingChunkTimer);
+      pendingChunkTimer = null;
+    }
+    if (!pendingChunkText || pendingChunkPairId === null) {
+      pendingChunkText = '';
+      pendingChunkPairId = null;
+      pendingChunkTtft = null;
+      return;
+    }
+    const pairId = pendingChunkPairId;
+    const chunk = pendingChunkText;
+    const ttftSec = pendingChunkTtft;
+    pendingChunkPairId = null;
+    pendingChunkText = '';
+    pendingChunkTtft = null;
+    broadcast({ type: 'answer-chunk', pairId, chunk, ttftSec });
+  }
+
   function onQuestionAsked(qData) {
+    flushChunkBuffer();
     const prev = getActivePair();
     if (prev) {
       prev.done = true;
@@ -491,8 +522,10 @@ function createMobileMirror(options = {}) {
 
   function onAnswerChunk(chunk) {
     const chunkStr = String(chunk || '');
+    if (!chunkStr) return;
     let pair = getActivePair();
     if (!pair) {
+      flushChunkBuffer();
       pair = {
         id: nextPairId++,
         question: '⚡ AI Answer',
@@ -512,11 +545,24 @@ function createMobileMirror(options = {}) {
     if (pair.ttftSec === null && pair.startTime) {
       pair.ttftSec = Number(((Date.now() - pair.startTime) / 1000).toFixed(1));
     }
-    pair.answer += chunkStr;
-    broadcast({ type: 'answer-chunk', pairId: pair.id, chunk: chunkStr, ttftSec: pair.ttftSec });
+    if (pair.answer.length < MAX_PAIR_ANSWER_CHARS) {
+      const remaining = MAX_PAIR_ANSWER_CHARS - pair.answer.length;
+      const clipped = chunkStr.length > remaining ? chunkStr.slice(0, remaining) : chunkStr;
+      pair.answer += clipped;
+      if (pendingChunkPairId !== null && pendingChunkPairId !== pair.id) {
+        flushChunkBuffer();
+      }
+      pendingChunkPairId = pair.id;
+      pendingChunkText += clipped;
+      pendingChunkTtft = pair.ttftSec;
+      if (!pendingChunkTimer) {
+        pendingChunkTimer = setTimeout(flushChunkBuffer, CHUNK_BATCH_MS);
+      }
+    }
   }
 
   function onAnswerDone() {
+    flushChunkBuffer();
     state.isReasoning = false;
     const pair = getActivePair();
     if (pair) {
@@ -531,6 +577,7 @@ function createMobileMirror(options = {}) {
   }
 
   function onAnswerClear() {
+    flushChunkBuffer();
     state.pairs = [];
     state.stagedScreenshots = [];
     state.interviewerInterim = '';

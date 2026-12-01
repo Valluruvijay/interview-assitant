@@ -146,6 +146,7 @@ kbd{font-size:10px;background:var(--bg3);border:1px solid var(--border2);border-
 .setup-overlay{position:absolute;top:0;left:0;right:0;bottom:0;background:rgba(13,17,23,0.95);backdrop-filter:blur(5px);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:100;display:none;}
 .loader-spinner{width:40px;height:40px;border:3px solid var(--border2);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;margin-bottom:16px;}
 @keyframes spin{to{transform:rotate(360deg);}}
+html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .loader-spinner{animation:none !important;}
 .setup-text{font-size:14px;font-weight:600;color:var(--text);text-align:center;max-width:280px;line-height:1.5;}
 .prompt-preview{position:fixed;inset:0;background:rgba(13,17,23,0.94);backdrop-filter:blur(4px);z-index:300;display:none;align-items:center;justify-content:center;padding:18px;}
 .prompt-card{width:min(760px,100%);max-height:88vh;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(0,0,0,0.35);}
@@ -1656,8 +1657,16 @@ function saveS(patch) {
   saveSettingsDebounceTimer = setTimeout(flushPendingSettings, 220);
 }
 
+document.addEventListener('visibilitychange', () => {
+  document.documentElement.classList.toggle('ctrl-hidden', document.hidden);
+});
+
 window.addEventListener('beforeunload', () => {
   flushPendingSettings();
+  if (saveApiKeyDebounceTimer) { clearTimeout(saveApiKeyDebounceTimer); saveApiKeyDebounceTimer = null; }
+  if (deviceChangeDebounceTimer) { clearTimeout(deviceChangeDebounceTimer); deviceChangeDebounceTimer = null; }
+  if (powerResumeTimer) { clearTimeout(powerResumeTimer); powerResumeTimer = null; }
+  if (isListening) stopMic();
 });
 
 // ── REFERENCE MATERIAL ────────────────────────────────────
@@ -2060,16 +2069,47 @@ async function ensureLiveMicStream() {
 }
 
 let isMicStarting = false;
+let isSelfHealingRunning = false;
 let geminiMicSourceNode = null;
 let geminiSysSourceNode = null;
+let geminiMicPipelineStream = null;
+let geminiSysPipelineStream = null;
 let whisperChunkTimer = null;
 let mockLoopTimer = null;
 let deviceRestartTimer = null;
+let deviceChangeDebounceTimer = null;
 let transcriptUiTimer = null;
 let pendingTranscriptUiText = '';
 let waveformPulseTimer = null;
 const onlineReconnectHooks = new Map();
 let desktopSysAudioCtx = null;
+
+function stopRecorderSafely(rec) {
+  if (!rec) return;
+  try { rec.ondataavailable = null; rec.onstop = null; rec.onerror = null; } catch (_) {}
+  try { if (rec.state === 'recording') rec.stop(); } catch (_) {}
+}
+
+function sendSocketFrameGuarded(sock, payload, stateObj, maxBufferBytes, onStall) {
+  if (!sock || sock.readyState !== WebSocket.OPEN) return false;
+  if (sock.bufferedAmount > maxBufferBytes) {
+    stateObj.stalledCount = (stateObj.stalledCount || 0) + 1;
+    if (stateObj.stalledCount >= 8) {
+      stateObj.stalledCount = 0;
+      console.warn('[Audio Socket] Send buffer stalled (> ' + Math.round(sock.bufferedAmount / 1024) + 'KB), forcing reconnect');
+      safeCloseSocket(sock);
+      if (typeof onStall === 'function') onStall();
+    }
+    return false;
+  }
+  stateObj.stalledCount = 0;
+  try {
+    sock.send(payload);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 function safeCloseSocket(sock) {
   if (!sock) return;
@@ -2108,6 +2148,7 @@ function clearOnlineHooks() {
 
 function cleanupGeminiAudioPipeline(which) {
   if (which === 'sys') {
+    geminiSysPipelineStream = null;
     if (geminiSysScriptProcessor) {
       try { geminiSysScriptProcessor.onaudioprocess = null; } catch (_) {}
       try { if (geminiSysScriptProcessor.port) geminiSysScriptProcessor.port.onmessage = null; } catch (_) {}
@@ -2123,6 +2164,7 @@ function cleanupGeminiAudioPipeline(which) {
       geminiSysAudioCtx = null;
     }
   } else {
+    geminiMicPipelineStream = null;
     if (geminiScriptProcessor) {
       try { geminiScriptProcessor.onaudioprocess = null; } catch (_) {}
       try { if (geminiScriptProcessor.port) geminiScriptProcessor.port.onmessage = null; } catch (_) {}
@@ -2191,11 +2233,12 @@ class Pcm16WorkletProcessor extends AudioWorkletProcessor {
 registerProcessor('pcm16-worklet', Pcm16WorkletProcessor);
 `;
 
-async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn) {
+async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn, onStallFn) {
   const source = audioCtx.createMediaStreamSource(stream);
   const muteGain = audioCtx.createGain();
   muteGain.gain.value = 0;
   let processorNode = null;
+  const backpressureState = { stalledCount: 0 };
 
   if (audioCtx.audioWorklet && typeof AudioWorkletNode === 'function') {
     const blob = new Blob([GEMINI_PCM_WORKLET_CODE], { type: 'application/javascript' });
@@ -2206,11 +2249,12 @@ async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn
       const workletNode = new AudioWorkletNode(audioCtx, 'pcm16-worklet');
       workletNode.port.onmessage = (ev) => {
         const sock = getSocket();
-        if (!isListening || window.isSystemSuspended || !sock || sock.readyState !== WebSocket.OPEN || !isReadyFn()) return;
+        if (!isListening || window.isSystemSuspended || !isReadyFn(sock)) return;
         const b64 = bytesToBase64Fast(new Uint8Array(ev.data));
-        sock.send(JSON.stringify({
+        const msg = JSON.stringify({
           realtimeInput: { audio: { mimeType: `audio/pcm;rate=${audioCtx.sampleRate || 16000}`, data: b64 } }
-        }));
+        });
+        sendSocketFrameGuarded(sock, msg, backpressureState, 256 * 1024, onStallFn);
       };
       source.connect(workletNode);
       workletNode.connect(muteGain);
@@ -2229,16 +2273,17 @@ async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn
     const bytes = new Uint8Array(pcm16.buffer);
     sp.onaudioprocess = (e) => {
       const sock = getSocket();
-      if (!isListening || window.isSystemSuspended || !sock || sock.readyState !== WebSocket.OPEN || !isReadyFn()) return;
+      if (!isListening || window.isSystemSuspended || !isReadyFn(sock)) return;
       const inputData = e.inputBuffer.getChannelData(0);
       for (let i = 0; i < inputData.length; i++) {
         let s = inputData[i];
         if (s > 1) s = 1; else if (s < -1) s = -1;
         pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
       }
-      sock.send(JSON.stringify({
+      const msg = JSON.stringify({
         realtimeInput: { audio: { mimeType: `audio/pcm;rate=${audioCtx.sampleRate || 16000}`, data: bytesToBase64Fast(bytes) } }
-      }));
+      });
+      sendSocketFrameGuarded(sock, msg, backpressureState, 256 * 1024, onStallFn);
     };
     source.connect(sp);
     sp.connect(muteGain);
@@ -2249,9 +2294,11 @@ async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn
   if (which === 'sys') {
     geminiSysSourceNode = source;
     geminiSysScriptProcessor = processorNode;
+    geminiSysPipelineStream = stream;
   } else {
     geminiMicSourceNode = source;
     geminiScriptProcessor = processorNode;
+    geminiMicPipelineStream = stream;
   }
 }
 
@@ -2324,7 +2371,7 @@ async function acquireDesktopSystemCapture() {
       desktopSysAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
       const source = desktopSysAudioCtx.createMediaStreamSource(audioOnlyStream);
       sysAnalyser = desktopSysAudioCtx.createAnalyser();
-      sysAnalyser.fftSize = 2048;
+      sysAnalyser.fftSize = 512;
       source.connect(sysAnalyser);
       sysAudioData = new Uint8Array(sysAnalyser.fftSize);
 
@@ -2366,7 +2413,7 @@ async function acquireDesktopSystemCapture() {
             }
           }
         }
-      }, 100);
+      }, 150);
     } catch (e) { console.warn('AudioContext failed', e); }
     return { sysStream, audioOnlyStream };
   }
@@ -2376,50 +2423,59 @@ async function acquireDesktopSystemCapture() {
 }
 
 function scheduleSelfHealingRestart(reason = 'audio-health-check') {
-  if (!isListening || window.isSystemSuspended) return;
+  if (!isListening || window.isSystemSuspended || isSelfHealingRunning) return;
   if (selfHealTimer) clearTimeout(selfHealTimer);
   selfHealTimer = setTimeout(async () => {
     selfHealTimer = null;
-    if (!isListening || window.isSystemSuspended) return;
-    console.log(`[Audio] 🔄 Performing self-healing audio restart (${reason})...`);
-
-    // 1. Safely stop active recorders
-    try { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch(_) {}
-    try { if (sysMediaRecorder && sysMediaRecorder.state === 'recording') sysMediaRecorder.stop(); } catch(_) {}
-
-    // 2. If system stream tracks died, clear/re-acquire once so watchdog doesn't spin every 15s
-    if (reason === 'watchdog-sys-ended' || (systemStream && !isStreamAlive(systemStream))) {
-      safeStopStream(systemStream);
-      systemStream = null;
-      cleanupSysAnalyser();
-    }
-
-    // 3. Re-acquire mic
-    const freshMic = await ensureLiveMicStream();
-    if (!freshMic) {
-      console.warn('[Audio] Self-heal: Mic hardware unavailable, retrying via exponential backoff');
-      if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
-      return;
-    }
-
-    // 4. Resume AudioContexts if suspended
+    if (!isListening || window.isSystemSuspended || isSelfHealingRunning) return;
+    isSelfHealingRunning = true;
     try {
-      if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'suspended') {
-        await sysAnalyser.context.resume();
-      }
-      if (geminiAudioCtx && geminiAudioCtx.state === 'suspended') {
-        await geminiAudioCtx.resume();
-      }
-      if (geminiSysAudioCtx && geminiSysAudioCtx.state === 'suspended') {
-        await geminiSysAudioCtx.resume();
-      }
-    } catch (_) {}
+      console.log(`[Audio] 🔄 Performing self-healing audio restart (${reason})...`);
 
-    // 5. Reconnect active STT engine with fresh stream
-    if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
-      if (window.activeGeminiReconnect) window.activeGeminiReconnect();
-    } else {
-      if (window.activeDeepgramReconnect) window.activeDeepgramReconnect();
+      // 1. Safely stop active recorders
+      stopRecorderSafely(mediaRecorder);
+      stopRecorderSafely(sysMediaRecorder);
+
+      // 2. If system stream tracks died, clear and re-acquire once if needed
+      if (reason === 'watchdog-sys-ended' || reason === 'system-power-resume' || (systemStream && !isStreamAlive(systemStream))) {
+        safeStopStream(systemStream);
+        systemStream = null;
+        cleanupSysAnalyser();
+        const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
+        if (!isPracticeMode) {
+          try { await acquireDesktopSystemCapture(); } catch (_) {}
+        }
+      }
+
+      // 3. Re-acquire mic
+      const freshMic = await ensureLiveMicStream();
+      if (!freshMic) {
+        console.warn('[Audio] Self-heal: Mic hardware unavailable, retrying via exponential backoff');
+        if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
+        return;
+      }
+
+      // 4. Resume AudioContexts if suspended
+      try {
+        if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'suspended') {
+          await sysAnalyser.context.resume();
+        }
+        if (geminiAudioCtx && geminiAudioCtx.state === 'suspended') {
+          await geminiAudioCtx.resume();
+        }
+        if (geminiSysAudioCtx && geminiSysAudioCtx.state === 'suspended') {
+          await geminiSysAudioCtx.resume();
+        }
+      } catch (_) {}
+
+      // 5. Reconnect active STT engine with fresh stream
+      if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
+        if (window.activeGeminiReconnect) window.activeGeminiReconnect();
+      } else {
+        if (window.activeDeepgramReconnect) window.activeDeepgramReconnect();
+      }
+    } finally {
+      isSelfHealingRunning = false;
     }
   }, 1000);
 }
@@ -2619,14 +2675,19 @@ async function loadAudioDevices() {
   }
 }
 
-// Auto-detect earphone plug/unplug and refresh device list
-navigator.mediaDevices.addEventListener('devicechange', async () => {
-  console.log('[Audio] Device change detected — refreshing device list');
-  await loadAudioDevices();
-  if (isListening) {
-    console.log('[Audio] Restarting mic with updated device...');
-    restartMicSafely();
-  }
+// Auto-detect earphone plug/unplug and refresh device list (debounced to prevent wake/Bluetooth burst stalls)
+navigator.mediaDevices.addEventListener('devicechange', () => {
+  if (deviceChangeDebounceTimer) clearTimeout(deviceChangeDebounceTimer);
+  deviceChangeDebounceTimer = setTimeout(async () => {
+    deviceChangeDebounceTimer = null;
+    if (window.isSystemSuspended) return;
+    console.log('[Audio] Device change detected — refreshing device list');
+    await loadAudioDevices();
+    if (isListening) {
+      console.log('[Audio] Restarting mic with updated device...');
+      restartMicSafely();
+    }
+  }, 800);
 });
 
 function showMicError(msg) {
@@ -2756,7 +2817,13 @@ async function toggleMic() {
 
 function isCandidateEcho(text) {
   if (!text || !currentSessionQA || !currentSessionQA.length) return false;
-  const lastQA = [...currentSessionQA].reverse().find(x => x && x.answer);
+  let lastQA = null;
+  for (let i = currentSessionQA.length - 1; i >= 0; i--) {
+    if (currentSessionQA[i] && currentSessionQA[i].answer) {
+      lastQA = currentSessionQA[i];
+      break;
+    }
+  }
   if (!lastQA || !lastQA.answer) return false;
   
   const extractWords = str => (str.toLowerCase().match(/[a-z0-9]{4,}/g) || []);
@@ -3185,18 +3252,31 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         sock.send(JSON.stringify(setupMsg));
 
         try {
-          cleanupGeminiAudioPipeline('sys');
-          geminiSysAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-          if (geminiSysAudioCtx.state === 'suspended') {
-            geminiSysAudioCtx.resume().catch(e => logDebug('❌ Failed to resume sys audio ctx: ' + e));
-          }
-          await attachGeminiPcmNode(
-            geminiSysAudioCtx,
-            streamToUse,
-            'sys',
-            () => geminiSysSocket,
-            () => geminiSysSetupDone && geminiSysSocket === sock
+          const canReuseSysPipeline = Boolean(
+            geminiSysAudioCtx &&
+            geminiSysAudioCtx.state !== 'closed' &&
+            geminiSysScriptProcessor &&
+            geminiSysPipelineStream === streamToUse
           );
+          if (canReuseSysPipeline) {
+            if (geminiSysAudioCtx.state === 'suspended') {
+              await geminiSysAudioCtx.resume();
+            }
+          } else {
+            cleanupGeminiAudioPipeline('sys');
+            geminiSysAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            if (geminiSysAudioCtx.state === 'suspended') {
+              geminiSysAudioCtx.resume().catch(e => logDebug('❌ Failed to resume sys audio ctx: ' + e));
+            }
+            await attachGeminiPcmNode(
+              geminiSysAudioCtx,
+              streamToUse,
+              'sys',
+              () => geminiSysSocket,
+              (activeSock) => geminiSysSetupDone && Boolean(geminiSysSocket) && geminiSysSocket === activeSock,
+              () => scheduleGeminiSysReconnect(800)
+            );
+          }
         } catch (audioErr) {
           logDebug('❌ Gemini AudioContext init error: ' + audioErr.message);
         }
@@ -3312,18 +3392,31 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         sock.send(JSON.stringify(setupMsg));
 
         try {
-          cleanupGeminiAudioPipeline('mic');
-          geminiAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-          if (geminiAudioCtx.state === 'suspended') {
-            geminiAudioCtx.resume().catch(e => logDebug('❌ Failed to resume mic audio ctx: ' + e));
-          }
-          await attachGeminiPcmNode(
-            geminiAudioCtx,
-            micStream,
-            'mic',
-            () => geminiSocket,
-            () => geminiSetupDone && geminiSocket === sock
+          const canReuseMicPipeline = Boolean(
+            geminiAudioCtx &&
+            geminiAudioCtx.state !== 'closed' &&
+            geminiScriptProcessor &&
+            geminiMicPipelineStream === micStream
           );
+          if (canReuseMicPipeline) {
+            if (geminiAudioCtx.state === 'suspended') {
+              await geminiAudioCtx.resume();
+            }
+          } else {
+            cleanupGeminiAudioPipeline('mic');
+            geminiAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
+            if (geminiAudioCtx.state === 'suspended') {
+              geminiAudioCtx.resume().catch(e => logDebug('❌ Failed to resume mic audio ctx: ' + e));
+            }
+            await attachGeminiPcmNode(
+              geminiAudioCtx,
+              micStream,
+              'mic',
+              () => geminiSocket,
+              (activeSock) => geminiSetupDone && Boolean(geminiSocket) && geminiSocket === activeSock,
+              () => scheduleGeminiMicReconnect(800)
+            );
+          }
         } catch (_) {}
       };
 
@@ -3516,14 +3609,13 @@ async function startDeepgramMic(apiKey) {
         logDebug('✅ Deepgram WebSocket (Mic) OPENED!');
         micReconnectAttempts = 0;
         try {
-          if (mediaRecorder) {
-            try { mediaRecorder.ondataavailable = null; mediaRecorder.onstop = null; if (mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch {}
-          }
+          stopRecorderSafely(mediaRecorder);
           mediaRecorder = new MediaRecorder(micStream, { mimeType });
+          const micBackpressure = { stalledCount: 0 };
           mediaRecorder.ondataavailable = e => {
-            if (e.data.size > 0 && dgSocket === sock && sock.readyState === WebSocket.OPEN) {
+            if (e.data.size > 0 && dgSocket === sock) {
               window.lastSpeechOrActivityTime = Date.now();
-              sock.send(e.data);
+              sendSocketFrameGuarded(sock, e.data, micBackpressure, 512 * 1024, () => scheduleMicReconnect(800));
             }
           };
           mediaRecorder.start(250);
@@ -3614,6 +3706,7 @@ async function startDeepgramMic(apiKey) {
         logDebug('❌ Deepgram mic socket error');
       };
       sock.onclose = (e) => {
+        if (dgSocket === sock) stopRecorderSafely(mediaRecorder);
         logDebug(`⚠ Deepgram mic socket closed (${e.code || 'no-code'}). Reconnecting with backoff...`);
         if (isListening && !window.isSystemSuspended) {
           scheduleMicReconnect();
@@ -3642,14 +3735,13 @@ async function startDeepgramMic(apiKey) {
         logDebug('✅ Deepgram WebSocket (System) OPENED!');
         sysReconnectAttempts = 0;
         try {
-          if (sysMediaRecorder) {
-            try { sysMediaRecorder.ondataavailable = null; sysMediaRecorder.onstop = null; if (sysMediaRecorder.state === 'recording') sysMediaRecorder.stop(); } catch{}
-          }
+          stopRecorderSafely(sysMediaRecorder);
           sysMediaRecorder = new MediaRecorder(audioOnlyStream, { mimeType });
+          const sysBackpressure = { stalledCount: 0 };
           sysMediaRecorder.ondataavailable = e => {
-            if (e.data.size > 0 && dgSysSocket === sock && sock.readyState === WebSocket.OPEN) {
+            if (e.data.size > 0 && dgSysSocket === sock) {
               window.lastSpeechOrActivityTime = Date.now();
-              sock.send(e.data);
+              sendSocketFrameGuarded(sock, e.data, sysBackpressure, 512 * 1024, () => scheduleSysReconnect(800));
             }
           };
           sysMediaRecorder.start(250);
@@ -3688,6 +3780,7 @@ async function startDeepgramMic(apiKey) {
         } catch(e) {}
       };
       sock.onclose = () => {
+        if (dgSysSocket === sock) stopRecorderSafely(sysMediaRecorder);
         if (isListening && systemStream && !window.isSystemSuspended) {
           scheduleSysReconnect();
         }
@@ -3836,6 +3929,7 @@ async function startWhisperMic() {
 function stopMic() {
   isListening = false;
   isMicStarting = false;
+  isSelfHealingRunning = false;
   clearOnlineHooks();
   if (micReconnectTimer) { clearTimeout(micReconnectTimer); micReconnectTimer = null; }
   if (sysReconnectTimer) { clearTimeout(sysReconnectTimer); sysReconnectTimer = null; }
@@ -3857,10 +3951,7 @@ function stopMic() {
   window.activeDeepgramReconnect = null;
   window.activeGeminiReconnect = null;
   try { recognition && recognition.stop(); } catch {}
-  [mediaRecorder, systemMediaRecorder, sysMediaRecorder].forEach(rec => {
-    if (!rec) return;
-    try { rec.ondataavailable = null; rec.onstop = null; if (rec.state === 'recording') rec.stop(); } catch {}
-  });
+  [mediaRecorder, systemMediaRecorder, sysMediaRecorder].forEach(stopRecorderSafely);
   safeStopStream(micStream);
   safeStopStream(systemStream);
   safeCloseSocket(dgSocket);
@@ -4238,6 +4329,13 @@ function prepareAttemptMessages(baseMessages, effectiveProvider, currentModel, d
   return sanitized;
 }
 
+function pushSessionQA(entry) {
+  currentSessionQA.push(entry);
+  if (currentSessionQA.length > 300) {
+    currentSessionQA.splice(0, currentSessionQA.length - 300);
+  }
+}
+
 async function askQuestion(qOverride, imageBase64 = null) {
   const qStartTime = Date.now();
   const capturedImages = imageBase64
@@ -4445,7 +4543,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     ipcRenderer.send('answer-done');
     const totalSec = ((Date.now() - qStartTime) / 1000).toFixed(1);
     const qaEntry = { question, answer: fullAnswer, time: new Date().toISOString(), durationSec: parseFloat(totalSec), screenshot: questionShotPath };
-    currentSessionQA.push(qaEntry);
+    pushSessionQA(qaEntry);
     autoSaveSession();
     bumpUsage();
     setStatus(`🧪 Mock answer ready in ${totalSec}s — ${currentSessionQA.length} Q&A this session`);
@@ -4460,6 +4558,8 @@ async function askQuestion(qOverride, imageBase64 = null) {
   let isCurrentlyReasoning = false;
   let responsesModeActive = false;
   let nativeGeminiModeActive = false;
+  let activeStreamReader = null;
+  let activeAbortCleanup = null;
   setStatus('Generating answer…');
   const controlTimerInterval = setInterval(() => {
     if (!isGenerating) {
@@ -4852,9 +4952,13 @@ async function askQuestion(qOverride, imageBase64 = null) {
         if (res.ok) {
           if (hasFallback && res.body && typeof res.body.getReader === 'function') {
             prefetchedReader = res.body.getReader();
+            activeStreamReader = prefetchedReader;
             prefetchedFirstRead = await prefetchedReader.read();
           }
           if (attemptTimer) clearTimeout(attemptTimer);
+          activeAbortCleanup = () => {
+            try { currentCtrl.signal.removeEventListener('abort', onParentAbort); } catch (_) {}
+          };
           break;
         }
 
@@ -4904,6 +5008,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     }
 
     const reader = prefetchedReader || res.body.getReader();
+    activeStreamReader = reader;
     const decoder = new TextDecoder();
     let buf = '';
     let rawAccumulatedAnswer = '';
@@ -5073,7 +5178,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     ipcRenderer.send('answer-done');
     const totalSec = ((Date.now() - qStartTime) / 1000).toFixed(1);
     const qaEntry = { question, answer: fullAnswer, time: new Date().toISOString(), durationSec: parseFloat(totalSec), screenshot: questionShotPath };
-    currentSessionQA.push(qaEntry);
+    pushSessionQA(qaEntry);
     autoSaveSession();
     bumpUsage();
     let cacheInfo = cachedTokensFound > 0 ? ` ⚡ (Cache Hit: ${cachedTokensFound} tokens)` : '';
@@ -5141,6 +5246,8 @@ async function askQuestion(qOverride, imageBase64 = null) {
   } finally {
     clearInterval(controlTimerInterval);
     clearTimeout(watchdogTimer);
+    if (activeAbortCleanup) { try { activeAbortCleanup(); } catch (_) {} activeAbortCleanup = null; }
+    if (activeStreamReader) { try { activeStreamReader.cancel().catch(() => {}); } catch (_) {} activeStreamReader = null; }
     if (activeAbortController === currentCtrl || activeAbortController === null) {
       isGenerating = false;
       $('askBtn').disabled = false;
@@ -5544,6 +5651,7 @@ ipcRenderer.on('toggle-mic-remote', async () => {
 });
 
 let powerResumeTimer = null;
+let lastPowerResumeHandledAt = 0;
 ipcRenderer.on('system-power-suspend', () => {
   console.log('[PowerLifecycle] System entering standby/sleep');
   window.isSystemSuspended = true;
@@ -5556,8 +5664,8 @@ ipcRenderer.on('system-power-suspend', () => {
   if (whisperChunkTimer) { clearTimeout(whisperChunkTimer); whisperChunkTimer = null; }
   if (mockLoopTimer) { clearTimeout(mockLoopTimer); mockLoopTimer = null; }
   cancelPendingTimers();
-  try { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch (_) {}
-  try { if (sysMediaRecorder && sysMediaRecorder.state === 'recording') sysMediaRecorder.stop(); } catch (_) {}
+  stopRecorderSafely(mediaRecorder);
+  stopRecorderSafely(sysMediaRecorder);
   try { if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'running') sysAnalyser.context.suspend().catch(() => {}); } catch (_) {}
   try { if (geminiAudioCtx && geminiAudioCtx.state === 'running') geminiAudioCtx.suspend().catch(() => {}); } catch (_) {}
   try { if (geminiSysAudioCtx && geminiSysAudioCtx.state === 'running') geminiSysAudioCtx.suspend().catch(() => {}); } catch (_) {}
@@ -5568,6 +5676,9 @@ ipcRenderer.on('system-power-suspend', () => {
 });
 
 ipcRenderer.on('system-power-resume', () => {
+  const now = Date.now();
+  if (!window.isSystemSuspended && now - lastPowerResumeHandledAt < 3000) return;
+  lastPowerResumeHandledAt = now;
   console.log('[PowerLifecycle] System resumed from standby/sleep');
   window.isSystemSuspended = false;
   if (!isListening) return;

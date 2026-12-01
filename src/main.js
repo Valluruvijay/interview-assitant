@@ -140,7 +140,7 @@ function saveSessions(data) {
     sessionsFlushTimer = null;
     if (!sessionsDirty) return;
     sessionsDirty = false;
-    const payload = JSON.stringify(sessionsCache, null, 2);
+    const payload = JSON.stringify(sessionsCache);
     sessionsWriteChain = sessionsWriteChain
       .then(() => writeFileAtomic(sessionsFile, payload))
       .catch(() => {});
@@ -156,7 +156,7 @@ function flushDirtyDataSync() {
   }
   if (sessionsDirty && sessionsCache) {
     sessionsDirty = false;
-    try { writeFileAtomicSync(sessionsFile, JSON.stringify(sessionsCache, null, 2)); } catch {}
+    try { writeFileAtomicSync(sessionsFile, JSON.stringify(sessionsCache)); } catch {}
   }
 }
 
@@ -438,6 +438,7 @@ function createOverlay() {
     applyContentProtection(overlayWin);
     safeSend(overlayWin, 'auto-send-state', lastAutoSendState);
     safeSend(overlayWin, 'anti-tab-shield-state', antiTabSwitchShield);
+    safeSend(overlayWin, 'overlay-visibility', false);
     overlayVisible = false;
   });
 
@@ -512,6 +513,7 @@ function setOverlayVisible(visible) {
   if (!overlayWin || overlayWin.isDestroyed()) return;
   overlayVisible = visible;
   if (visible) showOverlay(); else hideOverlay();
+  safeSend(overlayWin, 'overlay-visibility', visible);
   mobileMirror?.updateState({ overlayVisible });
   if (controlWin && !controlWin.isDestroyed()) {
     safeSend(controlWin, 'overlay-visibility', visible);
@@ -678,25 +680,28 @@ if (!isPrimaryInstance) {
     });
 
     if (powerMonitor) {
+      let powerSuspended = false;
+      let lastPowerResumeAt = 0;
+      const notifyPowerResume = (label) => {
+        const now = Date.now();
+        if (!powerSuspended && now - lastPowerResumeAt < 3000) return;
+        powerSuspended = false;
+        lastPowerResumeAt = now;
+        console.log(label);
+        applyContentProtection(overlayWin);
+        applyContentProtection(controlWin);
+        safeSend(controlWin, 'system-power-resume');
+        safeSend(overlayWin, 'system-power-resume');
+      };
       powerMonitor.on('suspend', () => {
+        if (powerSuspended) return;
+        powerSuspended = true;
         console.log('[PowerMonitor] System is suspending (entering sleep/standby)...');
         safeSend(controlWin, 'system-power-suspend');
         safeSend(overlayWin, 'system-power-suspend');
       });
-      powerMonitor.on('resume', () => {
-        console.log('[PowerMonitor] System resumed from sleep/standby');
-        applyContentProtection(overlayWin);
-        applyContentProtection(controlWin);
-        safeSend(controlWin, 'system-power-resume');
-        safeSend(overlayWin, 'system-power-resume');
-      });
-      powerMonitor.on('unlock-screen', () => {
-        console.log('[PowerMonitor] System screen unlocked');
-        applyContentProtection(overlayWin);
-        applyContentProtection(controlWin);
-        safeSend(controlWin, 'system-power-resume');
-        safeSend(overlayWin, 'system-power-resume');
-      });
+      powerMonitor.on('resume', () => notifyPowerResume('[PowerMonitor] System resumed from sleep/standby'));
+      powerMonitor.on('unlock-screen', () => notifyPowerResume('[PowerMonitor] System screen unlocked'));
     }
   });
 }
@@ -714,8 +719,7 @@ function toggleControlPanel() {
       controlWin.hide();
 
       if (overlayWin && !overlayWin.isDestroyed()) {
-        showOverlay();
-        overlayVisible = true;
+        setOverlayVisible(true);
       }
     } else {
       // Bring Control Panel to front

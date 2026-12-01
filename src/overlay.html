@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html class="overlay-hidden">
 <head>
 <meta charset="UTF-8">
 <style>
@@ -25,6 +25,12 @@ html, body {
   color-scheme: dark;
   font-family: 'Segoe UI', sans-serif;
   overflow: hidden;
+}
+html.overlay-hidden *,
+html.overlay-hidden *::before,
+html.overlay-hidden *::after {
+  animation: none !important;
+  transition: none !important;
 }
 .shell {
   background: var(--bg);
@@ -553,7 +559,6 @@ strong { font-weight:600; color:var(--accent); }
   font-weight: 700;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(0,0,0,0.5);
-  backdrop-filter: blur(8px);
   transition: all 0.15s ease;
   display: flex;
   align-items: center;
@@ -822,7 +827,7 @@ html[data-theme="light"] .scroll-nav-btn:hover { background: #0284c7; color: #ff
   <div class="bar" title="Click & Drag to move live interview panel">
     <div class="bar-left">
       <span style="cursor: move; -webkit-app-region: drag; color: var(--accent); font-weight:bold; font-size: 14px; margin-right:4px;">⠿</span>
-      <div class="orb pulse" id="orb"></div>
+      <div class="orb" id="orb"></div>
       <span class="brand" style="cursor: move;">InterviewAI Pro</span>
       
       <!-- Live In-Interview Model Quick-Switcher (Alt+M or Click) -->
@@ -1452,6 +1457,12 @@ ipcRenderer.on('followup-state-changed', (_, state) => {
 
 ipcRenderer.on('mic-state-changed', (_, isListening) => {
   $('st').textContent = isListening ? 'Listening…' : 'Mic off';
+  const orb = $('orb');
+  if (orb) orb.classList.toggle('pulse', !!isListening);
+});
+
+ipcRenderer.on('overlay-visibility', (_, visible) => {
+  document.documentElement.classList.toggle('overlay-hidden', !visible);
 });
 
 ipcRenderer.on('system-power-suspend', () => {
@@ -1967,7 +1978,7 @@ ipcRenderer.on('answer-chunk', (_, chunk) => {
   // Adaptive throttle so long streaming answers do not saturate CPU with full-markdown re-parses
   const now = Date.now();
   if (!pendingChunkTimer && !pendingChunkRaf) {
-    const dynamicThrottle = Math.min(180, 65 + Math.floor(currentA.length / 2500) * 25);
+    const dynamicThrottle = Math.min(240, 65 + Math.floor(currentA.length / 2000) * 35);
     const timeSinceLast = now - lastChunkRenderTime;
     const delay = timeSinceLast >= dynamicThrottle ? 0 : (dynamicThrottle - timeSinceLast);
     pendingChunkTimer = setTimeout(() => {
@@ -2119,6 +2130,15 @@ ipcRenderer.on('answer-clear', () => {
   qaCount = 0;
   $('qCount').textContent = '0 Q&As';
   if (cursor) { cursor.remove(); cursor = null; }
+});
+
+window.addEventListener('beforeunload', () => {
+  cancelPendingChunkRender();
+  if (interimOverlayTimer) { clearTimeout(interimOverlayTimer); interimOverlayTimer = null; }
+  if (pendingScrollSyncRaf) { cancelAnimationFrame(pendingScrollSyncRaf); pendingScrollSyncRaf = null; }
+  if (currentTimerInterval) { clearInterval(currentTimerInterval); currentTimerInterval = null; }
+  if (overlayToastTimer) { clearTimeout(overlayToastTimer); overlayToastTimer = null; }
+  if (altAScrollTimer) { clearTimeout(altAScrollTimer); altAScrollTimer = null; }
 });
 
 function applyOverlayTheme(theme) {
