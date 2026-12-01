@@ -357,6 +357,20 @@
     display: flex;
     gap: 6px;
     overflow-x: auto;
+    margin-bottom: 7px;
+  }
+  .staged-speech-preview {
+    font-size: 12px;
+    line-height: 1.35;
+    color: #a7f3d0;
+    background: rgba(16, 185, 129, 0.08);
+    border: 1px dashed rgba(52, 211, 153, 0.35);
+    border-radius: 6px;
+    padding: 5px 8px;
+    margin-bottom: 7px;
+    max-height: 60px;
+    overflow-y: auto;
+    white-space: pre-wrap;
   }
   .staged-actions .btn-mini { white-space: nowrap; }
   .ask-row button.has-shots {
@@ -507,13 +521,17 @@
   <div class="staged-box" id="stagedBox">
     <div class="staged-head">
       <span id="stagedCountLabel">📸 1 Screenshot Ready</span>
-      <button type="button" class="btn-mini" style="color:#fca5a5;border-color:rgba(240,100,100,0.4);" onclick="clearMobileStagedShots()">✕ Clear</button>
+      <button type="button" class="btn-mini" onclick="captureMobileScreen()">📸 +Part</button>
     </div>
     <div class="staged-thumbs" id="stagedThumbs"></div>
+    <div class="staged-speech-preview" id="stagedSpeechPreview"></div>
     <div class="staged-actions">
-      <button type="button" class="btn-mini" onclick="captureMobileScreen()">📸 +Part</button>
-      <button type="button" class="btn-mini" onclick="pasteSpokenToInput()">🎙️ Paste Spoken</button>
-      <button type="button" class="btn-mini" id="attachSpeechBtn" onclick="toggleAttachSpeech()">🎙️ +Live Speech: OFF</button>
+      <button type="button" class="btn-mini" onclick="pasteSpokenToInput()">🎙️ Paste to Edit</button>
+      <button type="button" class="btn-mini on" id="attachSpeechBtn" onclick="toggleAttachSpeech()">🎙️ +Speech: ON</button>
+    </div>
+    <div class="pending-btns">
+      <button type="button" class="btn-go" onclick="submitMobileQuestion()">✋ Answer Now</button>
+      <button type="button" class="btn-drop" onclick="clearMobileStagedShots()">↩ Reject</button>
     </div>
   </div>
 
@@ -567,7 +585,8 @@ let committedPendingText = '';
 let livePendingText = '';
 let lastSpokenText = '';
 let stagedShots = [];
-let attachSpeechToShot = false;
+let attachSpeechToShot = true;
+let stagedSpeechManualOverride = false;
 
 function closeZoomModal() {
   const modal = $('imgZoomModal');
@@ -778,6 +797,35 @@ function updatePendingBanner(text, titleLabel = '⏸ Question Captured') {
   }
 }
 
+function getCurrentTurnSpokenText() {
+  const c = (committedPendingText || '').trim();
+  const l = (livePendingText || '').trim();
+  if (c && l) {
+    return c.toLowerCase().includes(l.toLowerCase()) ? c : mergeMobileOverlap(c, l);
+  }
+  return c || l;
+}
+
+function updateStagedSpeechPreview() {
+  const prev = $('stagedSpeechPreview');
+  const speechBtn = $('attachSpeechBtn');
+  if (speechBtn) {
+    speechBtn.textContent = attachSpeechToShot ? '🎙️ +Speech: ON' : '🎙️ +Speech: OFF';
+    speechBtn.classList.toggle('on', attachSpeechToShot);
+  }
+  if (!prev) return;
+  if (!attachSpeechToShot) {
+    prev.textContent = '🎙️ Speech append OFF — will send screenshot + typed note only';
+    prev.style.opacity = '0.7';
+    return;
+  }
+  prev.style.opacity = '1';
+  const spoken = getCurrentTurnSpokenText();
+  prev.textContent = spoken
+    ? `🎙️ Will append speech: "${spoken}"`
+    : '🎙️ Listening — if interviewer speaks before Answer, it appends automatically';
+}
+
 function refreshPendingPopup() {
   if (committedPendingText) {
     const combined = (livePendingText && !committedPendingText.toLowerCase().includes(livePendingText.toLowerCase()))
@@ -789,6 +837,7 @@ function refreshPendingPopup() {
   } else {
     updatePendingBanner(null);
   }
+  if (stagedShots.length > 0) updateStagedSpeechPreview();
 }
 
 function renderStagedShots() {
@@ -797,12 +846,13 @@ function renderStagedShots() {
   const countEl = $('stagedCountLabel');
   const sendBtn = $('mobileSendBtn');
   const input = $('mobileInput');
-  const speechBtn = $('attachSpeechBtn');
   if (!box || !thumbs) return;
 
   if (!stagedShots.length) {
     box.style.display = 'none';
     thumbs.innerHTML = '';
+    stagedSpeechManualOverride = false;
+    attachSpeechToShot = true;
     if (sendBtn) {
       sendBtn.textContent = 'Send';
       sendBtn.classList.remove('has-shots');
@@ -811,6 +861,7 @@ function renderStagedShots() {
     return;
   }
 
+  if (!stagedSpeechManualOverride) attachSpeechToShot = true;
   box.style.display = 'block';
   if (countEl) {
     countEl.textContent = `📸 ${stagedShots.length} Screenshot${stagedShots.length > 1 ? 's' : ''} Staged`;
@@ -838,12 +889,9 @@ function renderStagedShots() {
     sendBtn.classList.add('has-shots');
   }
   if (input) {
-    input.placeholder = 'Optional note for screenshot (or tap 🎙️ Paste Spoken)…';
+    input.placeholder = 'Optional: write question/note below (or leave blank)…';
   }
-  if (speechBtn) {
-    speechBtn.textContent = attachSpeechToShot ? '🎙️ +Live Speech: ON' : '🎙️ +Live Speech: OFF';
-    speechBtn.classList.toggle('on', attachSpeechToShot);
-  }
+  updateStagedSpeechPreview();
 }
 
 function captureMobileScreen() {
@@ -851,8 +899,8 @@ function captureMobileScreen() {
     showToast('Reconnecting…');
     return;
   }
-  if (stagedShots.length >= 4) {
-    showToast('Max 4 screenshots staged — tap Ask 📷 or Clear');
+  if (stagedShots.length >= 6) {
+    showToast('Max 6 screenshots staged — tap Answer Now or Reject');
     return;
   }
   showToast('📸 Capturing desktop screen…');
@@ -861,26 +909,32 @@ function captureMobileScreen() {
 
 function clearMobileStagedShots() {
   stagedShots = [];
-  attachSpeechToShot = false;
+  stagedSpeechManualOverride = false;
+  attachSpeechToShot = true;
+  const input = $('mobileInput');
+  if (input && !input.value.trim()) input.blur();
   renderStagedShots();
   sendAction('clear-staged-shots');
+  showToast('↩ Staged screenshot rejected');
 }
 
 function toggleAttachSpeech() {
+  stagedSpeechManualOverride = true;
   attachSpeechToShot = !attachSpeechToShot;
-  renderStagedShots();
+  updateStagedSpeechPreview();
   showToast(attachSpeechToShot
-    ? 'Live spoken question will attach on Send'
-    : 'Live speech auto-attach OFF');
+    ? 'Interviewer speech will append on Answer'
+    : 'Interviewer speech append OFF');
 }
 
 function pasteSpokenToInput() {
-  const spoken = (committedPendingText || livePendingText || lastSpokenText || '').trim();
+  const spoken = (getCurrentTurnSpokenText() || lastSpokenText || '').trim();
   const input = $('mobileInput');
   if (!spoken) {
+    stagedSpeechManualOverride = true;
     attachSpeechToShot = true;
-    renderStagedShots();
-    showToast('No speech text yet — turned +Live Speech ON');
+    updateStagedSpeechPreview();
+    showToast('No speech text yet — +Speech is ON to auto-append');
     return;
   }
   if (input) {
@@ -888,7 +942,7 @@ function pasteSpokenToInput() {
     input.value = existing ? `${existing}\n${spoken}` : spoken;
     input.focus();
   }
-  showToast('🎙️ Spoken text added — edit or tap Ask');
+  showToast('🎙️ Spoken text added — edit or tap Answer Now');
 }
 
 function renderInterimNow(clean) {
@@ -1205,7 +1259,8 @@ function resetChatView() {
   livePendingText = '';
   lastSpokenText = '';
   stagedShots = [];
-  attachSpeechToShot = false;
+  stagedSpeechManualOverride = false;
+  attachSpeechToShot = true;
   renderStagedShots();
   updatePendingBanner(null);
   $('chatContainer').innerHTML = '';
@@ -1230,7 +1285,8 @@ function submitMobileQuestion() {
   if (stagedShots.length > 0) {
     sendAction('ask-staged', { question: q, includeSpeech: attachSpeechToShot });
     stagedShots = [];
-    attachSpeechToShot = false;
+    stagedSpeechManualOverride = false;
+    attachSpeechToShot = true;
     renderStagedShots();
     input.value = '';
     input.blur();
@@ -1300,9 +1356,8 @@ function connectSocket() {
       createOrUpdatePair(msg.pair, true);
     } else if (msg.type === 'staged-screenshots') {
       stagedShots = Array.isArray(msg.shots) ? msg.shots : [];
-      if (stagedShots.length > 0 && (committedPendingText || livePendingText)) {
-        attachSpeechToShot = true;
-      }
+      if (stagedShots.length === 0) stagedSpeechManualOverride = false;
+      else if (!stagedSpeechManualOverride) attachSpeechToShot = true;
       renderStagedShots();
     } else if (msg.type === 'prune') {
       applyPrune(Number(msg.minPairId), Number(msg.stripBeforeId));

@@ -2873,8 +2873,19 @@ function updateAutoSendHint() {
   hint.style.color = on ? 'var(--accent)' : '#fbbf24';
 }
 
+window.hasStagedScreenshots = false;
+
+ipcRenderer.on('staged-screenshots-count', (_, count) => {
+  const prev = window.hasStagedScreenshots;
+  window.hasStagedScreenshots = Number(count) > 0;
+  // If user rejected staged screenshots while Auto-send is ON, don't leave a hidden buffered speech question stuck.
+  if (prev && !window.hasStagedScreenshots && window.autoSendEnabled !== false && window.pendingQuestion) {
+    clearPendingQuestion();
+  }
+});
+
 function submitOrQueue(question, imageBase64 = null) {
-  if (window.autoSendEnabled === false) {
+  if (window.autoSendEnabled === false || window.hasStagedScreenshots) {
     queuePendingQuestion(question);
     return;
   }
@@ -5158,6 +5169,7 @@ function clearAll() {
   }
   isGenerating = false;
   $('askBtn').disabled = false;
+  window.hasStagedScreenshots = false;
   ipcRenderer.send('answer-clear');
   clearPendingQuestion();
   $('transcript').innerHTML = '<span class="t-placeholder">Transcript will appear here…</span>';
@@ -5662,6 +5674,7 @@ ipcRenderer.on('process-multi-screenshot', (_, parts) => {
 });
 
 ipcRenderer.on('process-staged-screenshot', (_, payload) => {
+  window.hasStagedScreenshots = false;
   const parts = (payload && Array.isArray(payload.parts)) ? payload.parts : [];
   const typedQ = (payload && typeof payload.question === 'string') ? payload.question.trim() : '';
   const includeSpeech = Boolean(payload && payload.includeSpeech);
@@ -5669,7 +5682,7 @@ ipcRenderer.on('process-staged-screenshot', (_, payload) => {
   let spoken = '';
   if (includeSpeech) {
     const pending = String(window.pendingQuestion || '').trim();
-    const live = String(window.currentInterviewerText || finalTranscript || '').trim();
+    const live = String(window.currentInterviewerText || finalTranscript || geminiSysTurnText || '').trim();
     spoken = (pending && live) ? mergeOverlappingPhrases(pending, live) : (pending || live);
     if (spoken) {
       cancelPendingTimers();
@@ -5702,7 +5715,7 @@ ipcRenderer.on('process-staged-screenshot', (_, payload) => {
   currentScreenshotPath = filePaths.join(';') || null;
   const base64List = parts.map(p => p.base64).filter(Boolean);
   if (base64List.length > 0) {
-    setStatus(`📱 Mobile sending ${base64List.length} screenshot(s) — analyzing…`);
+    setStatus(`📸 Analyzing ${base64List.length} screenshot(s)…`);
     askQuestion(finalPrompt, base64List.length === 1 ? base64List[0] : base64List);
   } else if (finalPrompt) {
     askQuestion(finalPrompt);

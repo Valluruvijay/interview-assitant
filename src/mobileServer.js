@@ -14,7 +14,7 @@ const MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const MAX_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_DATA_URI_CHARS = 5 * 1024 * 1024;
 const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
-const MAX_STAGED_SHOTS = 4;
+const MAX_STAGED_SHOTS = 6;
 const ALLOWED_ACTIONS = new Set([
   'ask', 'ask-staged', 'trigger-answer', 'send-pending', 'discard-pending',
   'capture-screen', 'capture-screen-stage', 'clear-staged-shots',
@@ -573,6 +573,10 @@ function createMobileMirror(options = {}) {
     broadcast({ type: 'staged-screenshots', shots: [] });
   }
 
+  function getStagedCount() {
+    return state.stagedScreenshots.length;
+  }
+
   function onReasoningStatus(data) {
     state.isReasoning = !!(data && data.isReasoning);
     broadcast({ type: 'reasoning-status', isReasoning: state.isReasoning });
@@ -640,6 +644,7 @@ function createMobileMirror(options = {}) {
     onStagedScreenshot,
     consumeStagedScreenshots,
     onClearStagedScreenshots,
+    getStagedCount,
     onReasoningStatus,
     onPendingQuestion,
     onPendingRejected,

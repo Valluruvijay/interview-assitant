@@ -638,28 +638,18 @@ if (!isPrimaryInstance) {
           safeSend(overlayWin, 'user-triggered-answer');
         } else if (msg.action === 'discard-pending') {
           safeSend(controlWin, 'discard-pending-question');
-        } else if (msg.action === 'capture-screen') {
-          safeSend(controlWin, 'capture-screen-trigger');
-          safeSend(overlayWin, 'user-triggered-answer');
-        } else if (msg.action === 'capture-screen-stage') {
-          captureDesktopScreen().then((shot) => {
-            if (!shot) return;
-            mobileMirror?.onStagedScreenshot(shot);
-            safeSend(overlayWin, 'screenshot-saved', { filePath: shot.filePath, filename: shot.filename });
-            safeSend(controlWin, 'status', `📸 Mobile staged screenshot (${shot.filename}) — add prompt or speech on phone`);
-          }).catch((err) => {
+        } else if (msg.action === 'capture-screen' || msg.action === 'capture-screen-stage') {
+          stageDesktopScreenCapture().catch((err) => {
             console.error('Failed to capture screen for mobile staging:', err);
+            safeSend(controlWin, 'status', '❌ Screen capture failed: ' + err.message);
           });
         } else if (msg.action === 'clear-staged-shots') {
-          mobileMirror?.onClearStagedScreenshots();
+          clearStagedScreenshotsEverywhere();
         } else if (msg.action === 'ask-staged') {
-          const shots = mobileMirror?.consumeStagedScreenshots() || [];
-          safeSend(controlWin, 'process-staged-screenshot', {
-            parts: shots,
-            question: typeof msg.question === 'string' ? msg.question : '',
-            includeSpeech: Boolean(msg.includeSpeech)
-          });
-          safeSend(overlayWin, 'user-triggered-answer');
+          submitStagedCapture(
+            typeof msg.question === 'string' ? msg.question : '',
+            Boolean(msg.includeSpeech)
+          );
         } else if (msg.action === 'toggle-followup') {
           safeSend(controlWin, 'toggle-followup-remote');
         } else if (msg.action === 'toggle-autosend') {
@@ -670,6 +660,9 @@ if (!isPrimaryInstance) {
           safeSend(overlayWin, 'answer-clear');
           safeSend(controlWin, 'abort-generation');
           mobileMirror?.onAnswerClear();
+          desktopStagedFallback = [];
+          safeSend(overlayWin, 'staged-screenshots-sync', []);
+          safeSend(controlWin, 'staged-screenshots-count', 0);
         } else if (msg.action === 'scroll') {
           safeSend(overlayWin, 'mobile-scroll-sync', {
             ratio: Number(msg.ratio) || 0,
@@ -748,8 +741,7 @@ function safeRegisterShortcut(shortcut, callback) {
 ipcMain.on('toggle-overlay-visibility', () => toggleOverlayVisibility());
 ipcMain.on('show-control-panel', () => toggleControlPanel());
 ipcMain.on('force-trigger-answer', () => {
-  safeSend(controlWin, 'force-trigger-answer');
-  safeSend(overlayWin, 'user-triggered-answer');
+  handleTriggerAnswer();
 });
 ipcMain.on('switch-overlay-model', (_, data) => safeSend(controlWin, 'switch-overlay-model', data));
 ipcMain.on('sync-active-model', (_, data) => {
@@ -839,14 +831,16 @@ function registerShortcuts() {
 
   // Capture Multi-Part Screenshot (Alt+P)
   safeRegisterShortcut('Alt+P', () => {
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      safeSend(overlayWin, 'trigger-multi-capture');
-    }
+    stageDesktopScreenCapture().catch((err) => {
+      console.error('Failed to stage multi-part screen via Alt+P:', err);
+      safeSend(controlWin, 'status', '❌ Screen capture failed: ' + err.message);
+    });
   });
 
   // 3. Clear Overlay & Abort Answer (Ctrl+Shift+X and Alt+X)
   ['CommandOrControl+Shift+X', 'Alt+X'].forEach(key => {
     safeRegisterShortcut(key, () => {
+      clearStagedScreenshotsEverywhere();
       safeSend(overlayWin, 'answer-clear');
       safeSend(controlWin, 'abort-generation');
       safeSend(controlWin, 'discard-pending-question');
@@ -856,16 +850,17 @@ function registerShortcuts() {
   // 4. Force Trigger Answer (Ctrl+Shift+A and Alt+A)
   ['CommandOrControl+Shift+A', 'Alt+A'].forEach(key => {
     safeRegisterShortcut(key, () => {
-      safeSend(controlWin, 'force-trigger-answer');
-      safeSend(overlayWin, 'user-triggered-answer');
+      handleTriggerAnswer();
     });
   });
 
-  // 5. Solve Screen / Screenshot (Ctrl+Shift+S and Alt+S)
+  // 5. Capture & Stage Screen / Screenshot (Ctrl+Shift+S and Alt+S)
   ['CommandOrControl+Shift+S', 'Alt+S'].forEach(key => {
     safeRegisterShortcut(key, () => {
-      safeSend(controlWin, 'capture-screen-trigger');
-      safeSend(overlayWin, 'user-triggered-answer');
+      stageDesktopScreenCapture().catch((err) => {
+        console.error('Failed to stage screen via Alt+S:', err);
+        safeSend(controlWin, 'status', '❌ Screen capture failed: ' + err.message);
+      });
     });
   });
 
@@ -958,15 +953,14 @@ ipcMain.on('answer-done', () => {
   mobileMirror?.onAnswerDone();
 });
 ipcMain.on('answer-clear', () => {
+  desktopStagedFallback = [];
   safeSend(overlayWin, 'answer-clear');
+  safeSend(overlayWin, 'staged-screenshots-sync', []);
+  safeSend(controlWin, 'staged-screenshots-count', 0);
   safeSend(controlWin, 'abort-generation');
   mobileMirror?.onAnswerClear();
 });
 ipcMain.on('abort-generation', () => safeSend(controlWin, 'abort-generation'));
-ipcMain.on('force-trigger-answer', () => {
-  safeSend(controlWin, 'force-trigger-answer');
-  safeSend(overlayWin, 'user-triggered-answer');
-});
 
 ipcMain.on('set-opacity', (_, val) => {
   if (!overlayWin) return;
@@ -1124,22 +1118,103 @@ async function captureDesktopScreen() {
   return { base64, filePath, filename };
 }
 
-ipcMain.on('capture-screen', async (_, options = {}) => {
-  try {
-    const shot = await captureDesktopScreen();
-    if (shot) {
-      if (options && options.isMultiPart) {
-        safeSend(overlayWin, 'screenshot-part-captured', shot);
-      } else {
-        safeSend(controlWin, 'process-screenshot', shot);
-        safeSend(overlayWin, 'screenshot-saved', { filePath: shot.filePath, filename: shot.filename });
-      }
+let desktopStagedFallback = [];
+
+function clearStagedScreenshotsEverywhere() {
+  desktopStagedFallback = [];
+  mobileMirror?.onClearStagedScreenshots();
+  safeSend(overlayWin, 'staged-screenshots-sync', []);
+  safeSend(controlWin, 'staged-screenshots-count', 0);
+}
+
+async function stageDesktopScreenCapture() {
+  const shot = await captureDesktopScreen();
+  if (!shot) return null;
+  let stagedPayload;
+  if (mobileMirror) {
+    const list = mobileMirror.onStagedScreenshot(shot);
+    stagedPayload = list.map((s, idx) => ({
+      id: s.id || (idx + 1),
+      filename: s.filename,
+      filePath: s.filePath,
+      dataUri: s.dataUri || s.base64
+    }));
+  } else {
+    desktopStagedFallback.push({
+      id: Date.now(),
+      filename: shot.filename,
+      filePath: shot.filePath,
+      dataUri: shot.base64
+    });
+    if (desktopStagedFallback.length > 6) {
+      desktopStagedFallback.splice(0, desktopStagedFallback.length - 6);
     }
+    stagedPayload = desktopStagedFallback;
+  }
+  safeSend(overlayWin, 'staged-screenshots-sync', stagedPayload);
+  safeSend(controlWin, 'staged-screenshots-count', stagedPayload.length);
+  safeSend(overlayWin, 'screenshot-saved', { filePath: shot.filePath, filename: shot.filename });
+  safeSend(controlWin, 'status', `📸 Screen staged (${stagedPayload.length} part${stagedPayload.length > 1 ? 's' : ''}) — write note, append speech, or click Answer`);
+  return stagedPayload;
+}
+
+function submitStagedCapture(question = '', includeSpeech = true) {
+  let shots = [];
+  if (mobileMirror) {
+    shots = mobileMirror.consumeStagedScreenshots();
+  } else {
+    shots = desktopStagedFallback.map(s => ({
+      base64: s.dataUri,
+      filePath: s.filePath,
+      filename: s.filename
+    }));
+    desktopStagedFallback = [];
+  }
+  safeSend(overlayWin, 'staged-screenshots-sync', []);
+  safeSend(controlWin, 'staged-screenshots-count', 0);
+  if (!shots.length && !String(question || '').trim()) return;
+  safeSend(controlWin, 'process-staged-screenshot', {
+    parts: shots,
+    question: typeof question === 'string' ? question : '',
+    includeSpeech: includeSpeech !== false
+  });
+  safeSend(overlayWin, 'user-triggered-answer');
+}
+
+function handleTriggerAnswer() {
+  const stagedCount = mobileMirror ? mobileMirror.getStagedCount() : desktopStagedFallback.length;
+  if (stagedCount > 0) {
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      safeSend(overlayWin, 'trigger-staged-submit');
+    } else {
+      submitStagedCapture('', true);
+    }
+    safeSend(overlayWin, 'user-triggered-answer');
+    return;
+  }
+  safeSend(controlWin, 'force-trigger-answer');
+  safeSend(overlayWin, 'user-triggered-answer');
+}
+
+ipcMain.on('capture-screen', async () => {
+  try {
+    await stageDesktopScreenCapture();
   } catch (err) {
     console.error('Failed to capture screen:', err);
     safeSend(overlayWin, 'answer-done');
     safeSend(controlWin, 'status', '❌ Screen capture failed: ' + err.message);
   }
+});
+
+ipcMain.on('submit-staged-screenshots', (_, payload = {}) => {
+  submitStagedCapture(
+    typeof payload?.question === 'string' ? payload.question : '',
+    payload?.includeSpeech !== false
+  );
+});
+
+ipcMain.on('discard-staged-screenshots', () => {
+  clearStagedScreenshotsEverywhere();
 });
 
 ipcMain.on('process-multi-screenshot', (_, parts) => {

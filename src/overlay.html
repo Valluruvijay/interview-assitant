@@ -642,6 +642,23 @@ strong { font-weight:600; color:var(--accent); }
   background:rgba(0,0,0,0.3); padding:1px 5px; border-radius:3px;
   font-family:monospace; font-size:9px; font-weight:600; opacity:0.85;
 }
+.staged-thumbs { display:flex; gap:6px; overflow-x:auto; margin-bottom:6px; padding-bottom:2px; }
+.staged-thumb {
+  width:64px; height:40px; object-fit:cover; border-radius:4px;
+  border:1px solid rgba(52,211,153,0.45); background:#000; flex-shrink:0;
+}
+.staged-speech-preview {
+  font-size:10.5px; color:#a7f3d0; line-height:1.35; margin-bottom:6px;
+  padding:4px 7px; border-radius:4px; background:rgba(16,185,129,0.08);
+  border:1px dashed rgba(52,211,153,0.35); max-height:48px; overflow-y:auto; white-space:pre-wrap;
+}
+.staged-note-row { display:flex; margin-bottom:7px; }
+.staged-note-input {
+  flex:1; background:var(--bg); color:var(--text);
+  border:1px solid rgba(52,211,153,0.38); border-radius:4px;
+  padding:5px 8px; font-size:11px; outline:none; font-family:'Segoe UI',sans-serif;
+}
+.staged-note-input:focus { border-color:#34d399; }
 
 .resize-grip {
   position:absolute;
@@ -731,6 +748,32 @@ strong { font-weight:600; color:var(--accent); }
     <button class="scroll-nav-btn" onclick="scrollToDirectBottom(true)" title="Go directly to Down (Latest Answer) [Alt+Down]">⬇</button>
   </div>
 
+  <div id="stagedScreenBar" class="pending-panel" style="display:none; border-top-color:rgba(29,158,117,0.55); box-shadow:inset 3px 0 0 #1D9E75; background:linear-gradient(180deg, rgba(29,158,117,0.16), rgba(0,0,0,0.48));">
+    <div class="pending-head" style="justify-content:space-between;">
+      <div style="display:flex; align-items:center; gap:6px;">
+        <span class="pending-dot" style="background:#34d399;"></span>
+        <span class="pending-title" id="stagedScreenTitle" style="color:#6ee7b7;">📸 Screen captured</span>
+      </div>
+      <div style="display:flex; align-items:center; gap:5px;">
+        <button type="button" class="capture-btn" onclick="captureScreen()" title="Capture another part (up to 6)">📸 +Part</button>
+        <button type="button" class="capture-btn" id="stagedSpeechBtn" onclick="toggleStagedSpeechOverlay()" title="Automatically append what the interviewer is speaking" style="color:#4ade80; border-color:rgba(74,222,128,0.45);">🎙️ +Speech: ON</button>
+      </div>
+    </div>
+    <div id="stagedScreenThumbs" class="staged-thumbs"></div>
+    <div id="stagedSpeechPreview" class="staged-speech-preview"></div>
+    <div class="staged-note-row">
+      <input type="text" id="stagedScreenInput" class="staged-note-input" placeholder="Optional: write question/note (or leave blank to send screen + speech)…" onkeydown="if(event.key==='Enter'){ event.preventDefault(); sendStagedScreenQuestion(); }">
+    </div>
+    <div class="pending-actions">
+      <button id="stagedScreenAnswerBtn" class="pending-answer" onclick="sendStagedScreenQuestion()" title="Send screenshot(s) + typed note + interviewer speech to AI">
+        ✋ Answer <kbd>Alt+A</kbd>
+      </button>
+      <button id="stagedScreenRejectBtn" class="pending-reject" onclick="discardStagedScreen()" title="Discard staged screenshot(s)">
+        ↩ Reject <kbd>Alt+X</kbd>
+      </button>
+    </div>
+  </div>
+
   <div id="pendingBar" class="pending-panel" style="display:none;">
     <div class="pending-head">
       <span class="pending-dot" id="pendingDot"></span>
@@ -755,10 +798,8 @@ strong { font-weight:600; color:var(--accent); }
     <span class="hint-text" id="qCount">0 Q&amp;As</span>
     <div class="hint-keys">
       <button class="capture-btn" id="overlayTestAiBtn" onclick="testLiveAiQuestion()" title="Send a test question to verify AI answer immediately" style="background:rgba(29,158,117,0.2); color:#4ade80; border-color:rgba(29,158,117,0.5); font-weight:700;">⚡ Test AI</button>
-      <button class="capture-btn" id="overlayCaptureBtn" onclick="captureScreen()" title="Single-shot capture (instant answer)">📸 Screen</button>
-      <button class="capture-btn" id="multiCaptureBtn" onclick="captureMultiPart()" title="Add screenshot part (scroll and capture multiple parts)">📸+ Part</button>
-      <button class="capture-btn" id="solveMultiBtn" onclick="solveMultiParts()" style="display:none; background: #16a34a; border-color: #22c55e; color: #fff; font-weight: bold;" title="Send all captured parts to AI">⚡ Solve (0)</button>
-      <button class="capture-btn" id="clearMultiBtn" onclick="clearMultiParts()" style="display:none; color: #ef4444; padding: 2px 6px;" title="Discard queued screenshot parts">✕</button>
+      <button class="capture-btn" id="overlayCaptureBtn" onclick="captureScreen()" title="Capture screen popup (write optional prompt or auto-append interviewer speech)">📸 Screen</button>
+      <button class="capture-btn" id="multiCaptureBtn" onclick="captureMultiPart()" title="Add screenshot part to popup (scroll and capture up to 6 parts)">📸+ Part</button>
       <button class="capture-btn" id="overlayAutoSendBtn" onclick="toggleAutoSendOverlay()" title="Toggle Auto-send: When OFF, questions are held on screen until you press Alt+A to send or Alt+X to reject" style="color:#fbbf24; border-color:rgba(251,191,36,0.4);">⏸ Auto: OFF</button>
       <button class="capture-btn" id="overlayFollowUpBtn" onclick="toggleFollowUpOverlay()">🔁 Follow-up: OFF</button>
       <button class="capture-btn" id="shieldToggleBtn" onclick="toggleShieldFromOverlay()" title="Anti-Tab Switch Shield (Alt+T): Prevents exam websites from detecting clicks on overlay as tab changes" style="border-color: rgba(34, 197, 94, 0.4); color: #22c55e;">🛡️ Shield: ON</button>
@@ -964,11 +1005,7 @@ window.addEventListener('keydown', (e) => {
     captureMultiPart();
   } else if (e.altKey && (e.key === 's' || e.key === 'S')) {
     e.preventDefault();
-    if (typeof multiPartQueue !== 'undefined' && multiPartQueue.length > 0) {
-      solveMultiParts();
-    } else {
-      captureScreen();
-    }
+    captureScreen();
   } else if (e.altKey && (e.key === 'ArrowUp' || e.key === 'Up')) {
     e.preventDefault();
     scrollToCurrentQuestion();
@@ -1050,17 +1087,136 @@ function clearOverlayChat() {
   ipcRenderer.send('abort-generation');
 }
 function toggleFollowUpOverlay() { ipcRenderer.send('toggle-followup-from-overlay'); }
-function captureScreen() { 
+
+const MAX_STAGED_OVERLAY_PARTS = 6;
+const MAX_OVERLAY_PAIRS = 25;
+const MAX_OVERLAY_SHOT_PAIRS = 6;
+const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
+let stagedOverlayShots = [];
+let stagedAttachSpeech = true;
+
+function getStagedSpeechText() {
+  const committed = String(pendingCommitted || '').trim();
+  const live = String(latestInterimOverlayText || '').trim();
+  if (committed && live) {
+    return committed.toLowerCase().includes(live.toLowerCase()) ? committed : `${committed} ${live}`;
+  }
+  return committed || live;
+}
+
+function renderStagedSpeechPreview() {
+  const prev = $('stagedSpeechPreview');
+  const btn = $('stagedSpeechBtn');
+  if (btn) {
+    btn.textContent = stagedAttachSpeech ? '🎙️ +Speech: ON' : '🎙️ +Speech: OFF';
+    btn.style.color = stagedAttachSpeech ? '#4ade80' : '';
+    btn.style.borderColor = stagedAttachSpeech ? 'rgba(74,222,128,0.45)' : '';
+  }
+  if (!prev) return;
+  if (!stagedAttachSpeech) {
+    prev.textContent = '🎙️ Speech append OFF — will send screenshot + your typed note only';
+    prev.style.opacity = '0.7';
+    return;
+  }
+  prev.style.opacity = '1';
+  const spoken = getStagedSpeechText();
+  prev.textContent = spoken
+    ? `🎙️ Appending speech: "${spoken}"`
+    : '🎙️ Listening — if interviewer speaks before Answer, it appends automatically';
+}
+
+function renderStagedScreenPanel(shots) {
+  const wasEmpty = stagedOverlayShots.length === 0;
+  stagedOverlayShots = Array.isArray(shots) ? shots : [];
+  const bar = $('stagedScreenBar');
+  const thumbs = $('stagedScreenThumbs');
+  const title = $('stagedScreenTitle');
+  const partBtn = $('multiCaptureBtn');
+  const input = $('stagedScreenInput');
+  if (!bar) return;
+
+  if (stagedOverlayShots.length === 0) {
+    bar.style.display = 'none';
+    if (thumbs) thumbs.innerHTML = '';
+    if (input) input.value = '';
+    stagedAttachSpeech = true;
+    if (partBtn) partBtn.textContent = '📸+ Part';
+    return;
+  }
+
+  if (wasEmpty) stagedAttachSpeech = true;
+  bar.style.display = 'block';
+  if (title) {
+    title.textContent = `📸 Screen captured (${stagedOverlayShots.length} part${stagedOverlayShots.length > 1 ? 's' : ''})`;
+  }
+  if (partBtn) {
+    partBtn.textContent = `📸+ Part ${stagedOverlayShots.length + 1}`;
+  }
+  if (thumbs) {
+    thumbs.innerHTML = '';
+    stagedOverlayShots.forEach((shot, idx) => {
+      const uri = shot && (shot.dataUri || shot.base64);
+      if (typeof uri !== 'string' || !RASTER_DATA_URI_RE.test(uri)) return;
+      const img = document.createElement('img');
+      img.className = 'staged-thumb';
+      img.src = uri;
+      img.alt = 'Captured part ' + (idx + 1);
+      thumbs.appendChild(img);
+    });
+  }
+  renderStagedSpeechPreview();
+}
+
+function toggleStagedSpeechOverlay() {
+  stagedAttachSpeech = !stagedAttachSpeech;
+  renderStagedSpeechPreview();
+}
+
+function captureScreen() {
+  if (stagedOverlayShots.length >= MAX_STAGED_OVERLAY_PARTS) {
+    showOverlayToast(`⚠️ Max ${MAX_STAGED_OVERLAY_PARTS} screenshot parts staged — click Answer or Reject.`);
+    return;
+  }
   userRequestedAnswerScroll = true;
   $('st').textContent = 'Capturing screen...';
   ipcRenderer.send('capture-screen');
 }
 
-const MAX_MULTI_PARTS = 8;
-const MAX_OVERLAY_PAIRS = 25;
-const MAX_OVERLAY_SHOT_PAIRS = 6;
-const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
-let multiPartQueue = [];
+function captureMultiPart() {
+  captureScreen();
+}
+
+function sendStagedScreenQuestion() {
+  if (stagedOverlayShots.length === 0) return;
+  const input = $('stagedScreenInput');
+  const note = input ? input.value.trim() : '';
+  userRequestedAnswerScroll = true;
+  $('st').textContent = 'Analyzing screen…';
+  ipcRenderer.send('submit-staged-screenshots', {
+    question: note,
+    includeSpeech: stagedAttachSpeech
+  });
+  if (input) input.value = '';
+  ipcRenderer.send('overlay-release-focus');
+}
+
+function discardStagedScreen() {
+  const input = $('stagedScreenInput');
+  if (input) input.value = '';
+  stagedOverlayShots = [];
+  renderStagedScreenPanel([]);
+  ipcRenderer.send('discard-staged-screenshots');
+  ipcRenderer.send('overlay-release-focus');
+  showOverlayToast('↩ Staged screenshot rejected');
+}
+
+ipcRenderer.on('staged-screenshots-sync', (_, shots) => {
+  renderStagedScreenPanel(shots);
+});
+
+ipcRenderer.on('trigger-staged-submit', () => {
+  sendStagedScreenQuestion();
+});
 
 function pruneOverlayDom() {
   const c = $('chatContainer');
@@ -1077,59 +1233,6 @@ function pruneOverlayDom() {
   for (let i = 0; i < shotCutoff; i++) {
     remaining[i]?.querySelector('.shot-gallery-wrap')?.remove();
   }
-}
-
-function captureMultiPart() {
-  if (multiPartQueue.length >= MAX_MULTI_PARTS) {
-    showOverlayToast(`⚠️ Max ${MAX_MULTI_PARTS} screenshot parts reached — click Solve.`);
-    return;
-  }
-  $('st').textContent = `Capturing Part ${multiPartQueue.length + 1}…`;
-  ipcRenderer.send('capture-screen', { isMultiPart: true });
-}
-
-ipcRenderer.on('screenshot-part-captured', (_, data) => {
-  if (multiPartQueue.length >= MAX_MULTI_PARTS) {
-    showOverlayToast(`⚠️ Max ${MAX_MULTI_PARTS} screenshot parts reached.`);
-    return;
-  }
-  multiPartQueue.push(data);
-  const count = multiPartQueue.length;
-  showOverlayToast(`📸 Part ${count} Saved! Scroll & click '📸+ Part' or '⚡ Solve'`);
-  
-  const solveBtn = $('solveMultiBtn');
-  const clearBtn = $('clearMultiBtn');
-  const partBtn = $('multiCaptureBtn');
-  
-  if (solveBtn) {
-    solveBtn.style.display = 'inline-block';
-    solveBtn.textContent = `⚡ Solve (${count} Part${count > 1 ? 's' : ''})`;
-  }
-  if (clearBtn) {
-    clearBtn.style.display = 'inline-block';
-  }
-  if (partBtn) {
-    partBtn.textContent = `📸+ Part ${count + 1}`;
-  }
-});
-
-function solveMultiParts() {
-  if (multiPartQueue.length === 0) return;
-  const count = multiPartQueue.length;
-  userRequestedAnswerScroll = true;
-  showOverlayToast(`🧠 Solving ${count}-Part Problem…`);
-  ipcRenderer.send('process-multi-screenshot', multiPartQueue);
-  clearMultiParts();
-}
-
-function clearMultiParts() {
-  multiPartQueue = [];
-  const solveBtn = $('solveMultiBtn');
-  const clearBtn = $('clearMultiBtn');
-  const partBtn = $('multiCaptureBtn');
-  if (solveBtn) solveBtn.style.display = 'none';
-  if (clearBtn) clearBtn.style.display = 'none';
-  if (partBtn) partBtn.textContent = '📸+ Part';
 }
 
 ipcRenderer.on('focus-followup-input', () => {
@@ -1172,6 +1275,12 @@ function updateShieldUI(active) {
       input.placeholder = 'Type a follow-up question...';
     }
   }
+  const stagedInput = $('stagedScreenInput');
+  if (stagedInput) {
+    stagedInput.placeholder = antiTabShieldActive
+      ? '🛡️ Shield ON (press Alt+T to type, or type on Phone / click Answer with speech)'
+      : 'Optional: write question/note (or leave blank to send screen + speech)…';
+  }
 }
 
 ipcRenderer.on('anti-tab-shield-state', (_, isShieldActive) => {
@@ -1184,7 +1293,7 @@ ipcRenderer.on('anti-tab-shield-alert', (_, data) => {
 });
 
 ipcRenderer.on('trigger-multi-capture', () => {
-  captureMultiPart();
+  captureScreen();
 });
 
 try {
@@ -1193,20 +1302,24 @@ try {
   });
 } catch(e) {}
 
-let followUpFocusTimer = null;
-$('followUpInput').addEventListener('mousedown', () => {
-  if (antiTabShieldActive) {
-    showOverlayToast('🛡️ Shield Active: Typing disabled to prevent tab blur. Press Alt+T to turn Shield OFF.');
-    return;
-  }
-  ipcRenderer.send('overlay-request-focus');
-  if (followUpFocusTimer) clearTimeout(followUpFocusTimer);
-  followUpFocusTimer = setTimeout(() => {
-    followUpFocusTimer = null;
-    const input = $('followUpInput');
-    if (input) input.focus();
-  }, 40);
-});
+let overlayInputFocusTimer = null;
+function bindOverlayShieldInputFocus(inputEl, shieldToastMsg) {
+  if (!inputEl) return;
+  inputEl.addEventListener('mousedown', () => {
+    if (antiTabShieldActive) {
+      showOverlayToast(shieldToastMsg);
+      return;
+    }
+    ipcRenderer.send('overlay-request-focus');
+    if (overlayInputFocusTimer) clearTimeout(overlayInputFocusTimer);
+    overlayInputFocusTimer = setTimeout(() => {
+      overlayInputFocusTimer = null;
+      inputEl.focus();
+    }, 40);
+  });
+}
+bindOverlayShieldInputFocus($('followUpInput'), '🛡️ Shield Active: Typing disabled to prevent tab blur. Press Alt+T to turn Shield OFF.');
+bindOverlayShieldInputFocus($('stagedScreenInput'), '🛡️ Shield ON: Press Alt+T to type here, or type on Phone / click Answer to append speech.');
 
 ipcRenderer.on('followup-state-changed', (_, state) => {
   const btn = $('overlayFollowUpBtn');
@@ -1313,6 +1426,7 @@ ipcRenderer.on('auto-send-state', (_, enabled) => {
 ipcRenderer.on('pending-question', (_, data) => {
   pendingCommitted = (data && data.text) || '';
   renderPendingPanel('captured', pendingCommitted);
+  if (stagedOverlayShots.length > 0) renderStagedSpeechPreview();
   showOverlayToast('⏸ Question captured — Answer (Alt+A) or Reject (Alt+X)');
 });
 
@@ -1320,6 +1434,7 @@ ipcRenderer.on('pending-question-rejected', (_, data) => {
   const text = (data && data.text) || '';
   pendingCommitted = '';
   renderPendingPanel(null);
+  if (stagedOverlayShots.length > 0) renderStagedSpeechPreview();
   // The rejected card replaces the live interim bubble so the question isn't shown twice
   if (currentInterviewerPair) {
     currentInterviewerPair.remove();
@@ -1331,6 +1446,7 @@ ipcRenderer.on('pending-question-rejected', (_, data) => {
 ipcRenderer.on('pending-question-cleared', () => {
   pendingCommitted = '';
   renderPendingPanel(null);
+  if (stagedOverlayShots.length > 0) renderStagedSpeechPreview();
 });
 
 function scrollToBottom(smooth = false) {
@@ -1445,6 +1561,7 @@ ipcRenderer.on('interviewer-interim', (_, text) => {
     }
   }
   latestInterimOverlayText = typeof text === 'string' ? text : String(text || '');
+  if (stagedOverlayShots.length > 0) renderStagedSpeechPreview();
   if (!interimOverlayTimer) {
     renderInterviewerInterimOverlay(latestInterimOverlayText);
     interimOverlayTimer = setTimeout(() => {
@@ -1857,7 +1974,7 @@ ipcRenderer.on('answer-clear', () => {
   if (interimOverlayTimer) { clearTimeout(interimOverlayTimer); interimOverlayTimer = null; }
   if (pendingScrollSyncRaf) { cancelAnimationFrame(pendingScrollSyncRaf); pendingScrollSyncRaf = null; }
   latestInterimOverlayText = '';
-  clearMultiParts();
+  renderStagedScreenPanel([]);
   if (currentTimerInterval) {
     clearInterval(currentTimerInterval);
     currentTimerInterval = null;
@@ -1961,11 +2078,22 @@ window.addEventListener('keydown', e => {
   if (e.altKey && e.key.toLowerCase() === 'a') {
     e.preventDefault();
     userRequestedAnswerScroll = true;
-    ipcRenderer.send('force-trigger-answer');
+    if (stagedOverlayShots.length > 0) {
+      sendStagedScreenQuestion();
+    } else {
+      ipcRenderer.send('force-trigger-answer');
+    }
     if (altAScrollTimer) clearTimeout(altAScrollTimer);
     altAScrollTimer = setTimeout(() => { altAScrollTimer = null; scrollToCurrentQuestion(); }, 60);
   }
-  if (e.altKey && e.key.toLowerCase() === 'x') { clearOverlayChat(); }
+  if (e.altKey && e.key.toLowerCase() === 'x') {
+    if (stagedOverlayShots.length > 0) {
+      e.preventDefault();
+      discardStagedScreen();
+    } else {
+      clearOverlayChat();
+    }
+  }
 });
 
 </script>
