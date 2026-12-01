@@ -171,7 +171,7 @@ kbd { font-size:10px; background:rgba(255,255,255,0.07); border:1px solid rgba(2
   border:1px solid var(--q-border);
   align-self:flex-end;
   border-bottom-right-radius:3px;
-  color:rgba(255,255,255,0.8);
+  color: var(--q-text, var(--text));
 }
 .bubble-q .bubble-label {
   font-size:9px;
@@ -397,14 +397,14 @@ strong { font-weight:600; color:var(--accent); }
   padding-left: 14px;
 }
 .teleprompter-card li {
-  color: #f8fafc;
+  color: var(--text);
   font-size: 12.5px;
   line-height: 1.5;
   margin: 3px 0;
   font-weight: 500;
 }
 .teleprompter-card p, .teleprompter-card div:not(.tp-title) {
-  color: #f8fafc;
+  color: var(--text);
   font-size: 12.5px;
   line-height: 1.55;
   margin: 5px 0;
@@ -435,7 +435,7 @@ strong { font-weight:600; color:var(--accent); }
   gap: 5px;
 }
 .followup-item {
-  color: #e9d5ff;
+  color: var(--fp-text, #e9d5ff);
   font-size: 11.5px;
   line-height: 1.45;
   margin: 5px 0;
@@ -451,7 +451,7 @@ strong { font-weight:600; color:var(--accent); }
   -webkit-app-region: no-drag;
   background: rgba(168, 85, 247, 0.25);
   border: 1px solid rgba(168, 85, 247, 0.55);
-  color: #f3e8ff;
+  color: var(--fp-pill-text, #f3e8ff);
   border-radius: 4px;
   padding: 2px 7px;
   font-size: 9.5px;
@@ -642,6 +642,12 @@ strong { font-weight:600; color:var(--accent); }
   background:rgba(0,0,0,0.3); padding:1px 5px; border-radius:3px;
   font-family:monospace; font-size:9px; font-weight:600; opacity:0.85;
 }
+.staged-panel {
+  border-top-color:rgba(29,158,117,0.55);
+  box-shadow:inset 3px 0 0 #1D9E75;
+  background:linear-gradient(180deg, rgba(29,158,117,0.16), rgba(0,0,0,0.48));
+}
+.staged-panel .pending-title { color:#6ee7b7; }
 .staged-thumbs { display:flex; gap:6px; overflow-x:auto; margin-bottom:6px; padding-bottom:2px; }
 .staged-thumb {
   width:64px; height:40px; object-fit:cover; border-radius:4px;
@@ -659,6 +665,116 @@ strong { font-weight:600; color:var(--accent); }
   padding:5px 8px; font-size:11px; outline:none; font-family:'Segoe UI',sans-serif;
 }
 .staged-note-input:focus { border-color:#34d399; }
+.interviewer-label { color:#f59e0b; }
+.interviewer-content { color:#fef3c7; }
+.rejected-label { color:#f09595; }
+.rejected-text { color:#e3c4c4; }
+.intent-badge {
+  font-size:10px; padding:1px 6px; border-radius:10px;
+  background:rgba(99,102,241,0.2); color:#a5b4fc; margin-left:6px;
+  font-weight:600; border:1px solid rgba(99,102,241,0.3);
+}
+
+/* ── LIGHT THEME: CRISP BLACK TYPOGRAPHY ──────────────── */
+html[data-theme="light"], html[data-theme="light"] body {
+  color-scheme: light;
+  color: #000000;
+}
+html[data-theme="light"] .brand,
+html[data-theme="light"] .status,
+html[data-theme="light"] .opacity-label,
+html[data-theme="light"] .hint-text,
+html[data-theme="light"] .idle-txt,
+html[data-theme="light"] .bubble,
+html[data-theme="light"] .bubble-q,
+html[data-theme="light"] .bubble-q .bubble-label,
+html[data-theme="light"] .bubble-a,
+html[data-theme="light"] .bubble-a .bubble-label,
+html[data-theme="light"] .bubble-content,
+html[data-theme="light"] .bubble-content p,
+html[data-theme="light"] .bubble-content li,
+html[data-theme="light"] .bubble-content span,
+html[data-theme="light"] .bubble-content > div,
+html[data-theme="light"] .bubble-content strong,
+html[data-theme="light"] .teleprompter-card li,
+html[data-theme="light"] .teleprompter-card p,
+html[data-theme="light"] .teleprompter-card div:not(.tp-title),
+html[data-theme="light"] .followup-item,
+html[data-theme="light"] .pending-text,
+html[data-theme="light"] .staged-speech-preview,
+html[data-theme="light"] .staged-note-input,
+html[data-theme="light"] #followUpInput,
+html[data-theme="light"] .interviewer-content,
+html[data-theme="light"] .rejected-text,
+html[data-theme="light"] .md-table,
+html[data-theme="light"] .md-table td,
+html[data-theme="light"] code,
+html[data-theme="light"] pre,
+html[data-theme="light"] pre code,
+html[data-theme="light"] kbd {
+  color: #000000 !important;
+}
+html[data-theme="light"] strong,
+html[data-theme="light"] .bubble-a strong { color: #000000; font-weight: 700; }
+html[data-theme="light"] .q-copy-icon { color: #1f2937; }
+html[data-theme="light"] .q-copy-icon:hover { color: #000000; }
+html[data-theme="light"] .bk-btn { color: #1f2937; border-color: rgba(0,0,0,0.22); }
+html[data-theme="light"] .bk-btn:hover,
+html[data-theme="light"] .bk-btn.saved { color: #000000; background: rgba(16,185,129,0.2); border-color: #059669; }
+html[data-theme="light"] .model-btn { background: rgba(0,0,0,0.08); color: #000000; border-color: rgba(5,150,105,0.5); }
+html[data-theme="light"] .model-menu { background: rgba(255,255,255,0.98); border-color: rgba(5,150,105,0.45); box-shadow: 0 8px 24px rgba(0,0,0,0.18); }
+html[data-theme="light"] .model-item { color: #000000; }
+html[data-theme="light"] .model-item:hover { background: rgba(16,185,129,0.16); color: #000000; }
+html[data-theme="light"] .model-item.active { background: rgba(16,185,129,0.28); color: #000000; font-weight: 700; }
+html[data-theme="light"] .opacity-slider { background: rgba(0,0,0,0.2); }
+html[data-theme="light"] pre,
+html[data-theme="light"] .code-block-wrap { background: rgba(15,23,42,0.06); border-color: rgba(15,23,42,0.18); }
+html[data-theme="light"] .code-block-header { background: rgba(15,23,42,0.08); border-bottom-color: rgba(15,23,42,0.14); }
+html[data-theme="light"] .code-lang { color: #000000; font-weight: 600; }
+html[data-theme="light"] .code-copy-btn { color: #000000; background: rgba(16,185,129,0.16); border-color: rgba(5,150,105,0.45); }
+html[data-theme="light"] code { background: rgba(15,23,42,0.08); }
+html[data-theme="light"] pre code { background: transparent; }
+html[data-theme="light"] kbd { background: rgba(0,0,0,0.08); border-color: rgba(0,0,0,0.24); }
+html[data-theme="light"] .teleprompter-card { background: rgba(14,165,233,0.10); border-color: rgba(2,132,199,0.4); }
+html[data-theme="light"] .teleprompter-card .tp-title,
+html[data-theme="light"] .teleprompter-card strong { color: #0369a1; }
+html[data-theme="light"] .followup-card { background: rgba(147,51,234,0.08); border-color: rgba(147,51,234,0.35); }
+html[data-theme="light"] .followup-card .fp-title { color: #6b21a8; }
+html[data-theme="light"] .followup-item .ask-pill { background: rgba(147,51,234,0.14); border-color: rgba(147,51,234,0.45); color: #000000; }
+html[data-theme="light"] .md-table-wrap { background: rgba(255,255,255,0.75); border-color: rgba(0,0,0,0.2); box-shadow: none; }
+html[data-theme="light"] .md-table th { color: #000000; background: rgba(16,185,129,0.15); border-right-color: rgba(0,0,0,0.12); }
+html[data-theme="light"] .md-table td { border-color: rgba(0,0,0,0.12); }
+html[data-theme="light"] .md-table tbody tr:nth-child(even) { background: rgba(0,0,0,0.03); }
+html[data-theme="light"] .md-table strong { color: #000000; }
+html[data-theme="light"] .q-timer-badge,
+html[data-theme="light"] .a-timer-badge,
+html[data-theme="light"] .q-timer-badge.ready,
+html[data-theme="light"] .a-timer-badge.ready,
+html[data-theme="light"] .q-timer-badge.done,
+html[data-theme="light"] .a-timer-badge.done,
+html[data-theme="light"] .bubble-a .bubble-label .jump-pill,
+html[data-theme="light"] .intent-badge { color: #000000; }
+html[data-theme="light"] .interviewer-label { color: #92400e; }
+html[data-theme="light"] .rejected-label { color: #991b1b; }
+html[data-theme="light"] .pending-panel { background: linear-gradient(180deg, rgba(245,158,11,0.18), rgba(255,255,255,0.94)); border-top-color: rgba(217,119,6,0.5); }
+html[data-theme="light"] .staged-panel { background: linear-gradient(180deg, rgba(16,185,129,0.16), rgba(255,255,255,0.95)); border-top-color: rgba(5,150,105,0.5); }
+html[data-theme="light"] .pending-title { color: #92400e; }
+html[data-theme="light"] .staged-panel .pending-title { color: #065f46; }
+html[data-theme="light"] .staged-speech-preview { background: rgba(16,185,129,0.12); border-color: rgba(5,150,105,0.4); }
+html[data-theme="light"] .pending-reject { background: rgba(220,38,38,0.08); color: #991b1b; border-color: rgba(220,38,38,0.45); }
+html[data-theme="light"] .pending-answer kbd,
+html[data-theme="light"] .pending-reject kbd { background: rgba(0,0,0,0.12); color: #000000 !important; }
+html[data-theme="light"] .pending-answer kbd { color: #ffffff !important; background: rgba(0,0,0,0.28); }
+html[data-theme="light"] .followup-bar { background: rgba(15,23,42,0.06) !important; }
+html[data-theme="light"] #followUpInput,
+html[data-theme="light"] .staged-note-input { background: #ffffff !important; border-color: rgba(5,150,105,0.45) !important; }
+html[data-theme="light"] input::placeholder { color: #475569; }
+html[data-theme="light"] .bottom-bar { background: rgba(15,23,42,0.06); }
+html[data-theme="light"] .end-btn,
+html[data-theme="light"] .capture-btn,
+html[data-theme="light"] .mic-toggle-btn { background: rgba(0,0,0,0.07) !important; color: #000000 !important; border: 1px solid rgba(0,0,0,0.22) !important; }
+html[data-theme="light"] .scroll-nav-btn { background: rgba(255,255,255,0.96); color: #000000; border-color: rgba(0,0,0,0.28); box-shadow: 0 2px 8px rgba(0,0,0,0.16); }
+html[data-theme="light"] .scroll-nav-btn:hover { background: #0284c7; color: #ffffff; border-color: #0284c7; }
 
 .resize-grip {
   position:absolute;
@@ -748,11 +864,11 @@ strong { font-weight:600; color:var(--accent); }
     <button class="scroll-nav-btn" onclick="scrollToDirectBottom(true)" title="Go directly to Down (Latest Answer) [Alt+Down]">⬇</button>
   </div>
 
-  <div id="stagedScreenBar" class="pending-panel" style="display:none; border-top-color:rgba(29,158,117,0.55); box-shadow:inset 3px 0 0 #1D9E75; background:linear-gradient(180deg, rgba(29,158,117,0.16), rgba(0,0,0,0.48));">
+  <div id="stagedScreenBar" class="pending-panel staged-panel" style="display:none;">
     <div class="pending-head" style="justify-content:space-between;">
       <div style="display:flex; align-items:center; gap:6px;">
         <span class="pending-dot" style="background:#34d399;"></span>
-        <span class="pending-title" id="stagedScreenTitle" style="color:#6ee7b7;">📸 Screen captured</span>
+        <span class="pending-title" id="stagedScreenTitle">📸 Screen captured</span>
       </div>
       <div style="display:flex; align-items:center; gap:5px;">
         <button type="button" class="capture-btn" onclick="captureScreen()" title="Capture another part (up to 6)">📸 +Part</button>
@@ -1035,8 +1151,11 @@ function changeOverlayOpacity(val) {
   ipcRenderer.send('set-opacity', op);
 }
 
-// Sync initial opacity & active model from settings
+// Sync initial opacity, theme & active model from settings
 ipcRenderer.invoke('get-settings').then(settings => {
+  if (settings && settings.theme) {
+    applyOverlayTheme(settings.theme);
+  }
   if (settings && settings.opacity !== undefined) {
     const pct = Math.round(settings.opacity * 100);
     const slider = $('overlayOpacitySlider');
@@ -1392,7 +1511,7 @@ function appendRejectedQuestion(text) {
   }
   const row = document.createElement('div');
   row.className = 'chat-pair';
-  row.innerHTML = '<div class="bubble bubble-q" style="border-color:rgba(240,100,100,0.35); background:rgba(240,100,100,0.07); opacity:0.8;"><div class="bubble-label" style="color:#f09595">✕ Rejected — not sent</div><div class="bubble-content" style="color:#e3c4c4"></div></div>';
+  row.innerHTML = '<div class="bubble bubble-q" style="border-color:rgba(240,100,100,0.35); background:rgba(240,100,100,0.07); opacity:0.85;"><div class="bubble-label rejected-label">✕ Rejected — not sent</div><div class="bubble-content rejected-text"></div></div>';
   row.querySelector('.bubble-content').textContent = text;
   $('chatContainer').appendChild(row);
   pruneOverlayDom();
@@ -1543,7 +1662,7 @@ function renderInterviewerInterimOverlay(text) {
     iBubble.className = 'bubble bubble-q';
     iBubble.style.borderColor = 'rgba(245, 158, 11, 0.4)';
     iBubble.style.background = 'rgba(245, 158, 11, 0.08)';
-    iBubble.innerHTML = '<div class="bubble-label" style="color:#f59e0b">🎙️ Interviewer (Listening...)</div><div class="bubble-content interviewer-content" style="color:#fef3c7"></div>';
+    iBubble.innerHTML = '<div class="bubble-label interviewer-label">🎙️ Interviewer (Listening...)</div><div class="bubble-content interviewer-content"></div>';
 
     currentInterviewerPair.appendChild(iBubble);
     $('chatContainer').appendChild(currentInterviewerPair);
@@ -1614,7 +1733,7 @@ ipcRenderer.on('show-question', (_, qData) => {
   qLabel.appendChild(qTitle);
   if (typeof qData === 'object' && qData && qData.intent) {
     const intentBadge = document.createElement('span');
-    intentBadge.style.cssText = 'font-size:10px;padding:1px 6px;border-radius:10px;background:rgba(99,102,241,0.2);color:#a5b4fc;margin-left:6px;font-weight:600;border:1px solid rgba(99,102,241,0.3);';
+    intentBadge.className = 'intent-badge';
     intentBadge.textContent = '🎯 ' + qData.intent;
     qLabel.appendChild(intentBadge);
   }
@@ -2002,33 +2121,60 @@ ipcRenderer.on('answer-clear', () => {
   if (cursor) { cursor.remove(); cursor = null; }
 });
 
-ipcRenderer.on('set-theme', (_, theme) => {
+function applyOverlayTheme(theme) {
   const root = document.documentElement;
-  if (theme === 'light') {
-    root.style.setProperty('--bg','rgba(248,250,252,0.95)');
-    root.style.setProperty('--text','rgba(10,12,20,0.93)');
-    root.style.setProperty('--text-muted','rgba(10,12,20,0.5)');
-    root.style.setProperty('--text-dim','rgba(10,12,20,0.3)');
-    root.style.setProperty('--q-bg','rgba(29,158,117,0.08)');
-    root.style.setProperty('--a-bg','rgba(0,0,0,0.03)');
-    root.style.setProperty('--a-border','rgba(0,0,0,0.08)');
-  } else if (theme === 'dark') {
-    root.style.setProperty('--bg','rgba(10,12,18,0.92)');
-    root.style.setProperty('--text','rgba(255,255,255,0.93)');
-    root.style.setProperty('--text-muted','rgba(255,255,255,0.45)');
-    root.style.setProperty('--text-dim','rgba(255,255,255,0.25)');
-    root.style.setProperty('--q-bg','rgba(29,158,117,0.12)');
-    root.style.setProperty('--a-bg','rgba(255,255,255,0.04)');
-    root.style.setProperty('--a-border','rgba(255,255,255,0.08)');
-  } else if (theme === 'midnight') {
-    root.style.setProperty('--bg','rgba(4,6,10,0.97)');
-    root.style.setProperty('--text','rgba(220,255,240,0.95)');
-    root.style.setProperty('--text-muted','rgba(29,158,117,0.7)');
-    root.style.setProperty('--text-dim','rgba(29,158,117,0.35)');
-    root.style.setProperty('--q-bg','rgba(29,158,117,0.15)');
-    root.style.setProperty('--a-bg','rgba(220,255,240,0.04)');
-    root.style.setProperty('--a-border','rgba(220,255,240,0.08)');
+  const t = (theme === 'light' || theme === 'midnight') ? theme : 'dark';
+  root.setAttribute('data-theme', t);
+  if (t === 'light') {
+    root.style.colorScheme = 'light';
+    root.style.setProperty('--bg', 'rgba(248,250,252,0.96)');
+    root.style.setProperty('--text', '#000000');
+    root.style.setProperty('--q-text', '#000000');
+    root.style.setProperty('--text-muted', '#111827');
+    root.style.setProperty('--text-dim', '#1f2937');
+    root.style.setProperty('--accent', '#047857');
+    root.style.setProperty('--accent2', '#065f46');
+    root.style.setProperty('--q-bg', 'rgba(16,185,129,0.14)');
+    root.style.setProperty('--q-border', 'rgba(5,150,105,0.45)');
+    root.style.setProperty('--a-bg', 'rgba(255,255,255,0.88)');
+    root.style.setProperty('--a-border', 'rgba(0,0,0,0.16)');
+    root.style.setProperty('--border', 'rgba(5,150,105,0.42)');
+    root.style.setProperty('--drag-bg', 'rgba(16,185,129,0.14)');
+  } else if (t === 'dark') {
+    root.style.colorScheme = 'dark';
+    root.style.setProperty('--bg', 'rgba(10,12,18,0.92)');
+    root.style.setProperty('--text', 'rgba(255,255,255,0.93)');
+    root.style.setProperty('--q-text', 'rgba(255,255,255,0.88)');
+    root.style.setProperty('--text-muted', 'rgba(255,255,255,0.45)');
+    root.style.setProperty('--text-dim', 'rgba(255,255,255,0.25)');
+    root.style.setProperty('--accent', '#1D9E75');
+    root.style.setProperty('--accent2', '#0F6E56');
+    root.style.setProperty('--q-bg', 'rgba(29,158,117,0.12)');
+    root.style.setProperty('--q-border', 'rgba(29,158,117,0.3)');
+    root.style.setProperty('--a-bg', 'rgba(255,255,255,0.04)');
+    root.style.setProperty('--a-border', 'rgba(255,255,255,0.08)');
+    root.style.setProperty('--border', 'rgba(29,158,117,0.35)');
+    root.style.setProperty('--drag-bg', 'rgba(29,158,117,0.1)');
+  } else if (t === 'midnight') {
+    root.style.colorScheme = 'dark';
+    root.style.setProperty('--bg', 'rgba(4,6,10,0.97)');
+    root.style.setProperty('--text', 'rgba(220,255,240,0.95)');
+    root.style.setProperty('--q-text', 'rgba(220,255,240,0.9)');
+    root.style.setProperty('--text-muted', 'rgba(29,158,117,0.7)');
+    root.style.setProperty('--text-dim', 'rgba(29,158,117,0.35)');
+    root.style.setProperty('--accent', '#1D9E75');
+    root.style.setProperty('--accent2', '#0F6E56');
+    root.style.setProperty('--q-bg', 'rgba(29,158,117,0.15)');
+    root.style.setProperty('--q-border', 'rgba(29,158,117,0.35)');
+    root.style.setProperty('--a-bg', 'rgba(220,255,240,0.04)');
+    root.style.setProperty('--a-border', 'rgba(220,255,240,0.08)');
+    root.style.setProperty('--border', 'rgba(29,158,117,0.35)');
+    root.style.setProperty('--drag-bg', 'rgba(29,158,117,0.12)');
   }
+}
+
+ipcRenderer.on('set-theme', (_, theme) => {
+  applyOverlayTheme(theme);
 });
 
 ipcRenderer.on('set-fontsize', (_, size) => {
