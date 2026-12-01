@@ -14,9 +14,11 @@ const MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const MAX_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
 const MAX_IMAGE_DATA_URI_CHARS = 5 * 1024 * 1024;
 const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_STAGED_SHOTS = 4;
 const ALLOWED_ACTIONS = new Set([
-  'ask', 'trigger-answer', 'send-pending', 'discard-pending',
-  'capture-screen', 'toggle-followup', 'toggle-overlay', 'clear', 'scroll'
+  'ask', 'ask-staged', 'trigger-answer', 'send-pending', 'discard-pending',
+  'capture-screen', 'capture-screen-stage', 'clear-staged-shots',
+  'toggle-followup', 'toggle-autosend', 'toggle-overlay', 'clear', 'scroll'
 ]);
 const ALLOWED_STATE_KEYS = new Set(['autoSend', 'followUp', 'micListening', 'overlayVisible', 'model']);
 const SECURITY_HEADERS = {
@@ -84,6 +86,7 @@ function createMobileMirror(options = {}) {
 
   const state = {
     pairs: [],
+    stagedScreenshots: [],
     interviewerInterim: '',
     pendingQuestion: null,
     isReasoning: false,
@@ -372,6 +375,9 @@ function createMobileMirror(options = {}) {
               if (typeof msg.question !== 'string') return;
               sanitized.question = msg.question.trim().slice(0, 4000);
               if (!sanitized.question) return;
+            } else if (msg.action === 'ask-staged') {
+              sanitized.question = typeof msg.question === 'string' ? msg.question.trim().slice(0, 4000) : '';
+              sanitized.includeSpeech = Boolean(msg.includeSpeech);
             } else if (msg.action === 'scroll') {
               sanitized.ratio = Number.isFinite(Number(msg.ratio)) ? Math.max(0, Math.min(1, Number(msg.ratio))) : 0;
               sanitized.pairIndex = Number.isInteger(msg.pairIndex) ? Math.max(-1, msg.pairIndex) : -1;
@@ -526,10 +532,45 @@ function createMobileMirror(options = {}) {
 
   function onAnswerClear() {
     state.pairs = [];
+    state.stagedScreenshots = [];
     state.interviewerInterim = '';
     state.pendingQuestion = null;
     state.isReasoning = false;
     broadcast({ type: 'answer-clear' });
+  }
+
+  function onStagedScreenshot(shot) {
+    if (!shot || typeof shot.base64 !== 'string' || shot.base64.length > MAX_IMAGE_DATA_URI_CHARS || !RASTER_DATA_URI_RE.test(shot.base64)) {
+      return state.stagedScreenshots;
+    }
+    const entry = {
+      id: nextPairId++,
+      filename: String(shot.filename || 'screenshot.jpg'),
+      filePath: String(shot.filePath || ''),
+      dataUri: shot.base64
+    };
+    state.stagedScreenshots.push(entry);
+    if (state.stagedScreenshots.length > MAX_STAGED_SHOTS) {
+      state.stagedScreenshots.splice(0, state.stagedScreenshots.length - MAX_STAGED_SHOTS);
+    }
+    broadcast({ type: 'staged-screenshots', shots: state.stagedScreenshots });
+    return state.stagedScreenshots;
+  }
+
+  function consumeStagedScreenshots() {
+    const out = state.stagedScreenshots.map(s => ({
+      base64: s.dataUri,
+      filePath: s.filePath,
+      filename: s.filename
+    }));
+    state.stagedScreenshots = [];
+    broadcast({ type: 'staged-screenshots', shots: [] });
+    return out;
+  }
+
+  function onClearStagedScreenshots() {
+    state.stagedScreenshots = [];
+    broadcast({ type: 'staged-screenshots', shots: [] });
   }
 
   function onReasoningStatus(data) {
@@ -596,6 +637,9 @@ function createMobileMirror(options = {}) {
     onAnswerChunk,
     onAnswerDone,
     onAnswerClear,
+    onStagedScreenshot,
+    consumeStagedScreenshots,
+    onClearStagedScreenshots,
     onReasoningStatus,
     onPendingQuestion,
     onPendingRejected,

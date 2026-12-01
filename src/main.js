@@ -641,8 +641,29 @@ if (!isPrimaryInstance) {
         } else if (msg.action === 'capture-screen') {
           safeSend(controlWin, 'capture-screen-trigger');
           safeSend(overlayWin, 'user-triggered-answer');
+        } else if (msg.action === 'capture-screen-stage') {
+          captureDesktopScreen().then((shot) => {
+            if (!shot) return;
+            mobileMirror?.onStagedScreenshot(shot);
+            safeSend(overlayWin, 'screenshot-saved', { filePath: shot.filePath, filename: shot.filename });
+            safeSend(controlWin, 'status', `📸 Mobile staged screenshot (${shot.filename}) — add prompt or speech on phone`);
+          }).catch((err) => {
+            console.error('Failed to capture screen for mobile staging:', err);
+          });
+        } else if (msg.action === 'clear-staged-shots') {
+          mobileMirror?.onClearStagedScreenshots();
+        } else if (msg.action === 'ask-staged') {
+          const shots = mobileMirror?.consumeStagedScreenshots() || [];
+          safeSend(controlWin, 'process-staged-screenshot', {
+            parts: shots,
+            question: typeof msg.question === 'string' ? msg.question : '',
+            includeSpeech: Boolean(msg.includeSpeech)
+          });
+          safeSend(overlayWin, 'user-triggered-answer');
         } else if (msg.action === 'toggle-followup') {
           safeSend(controlWin, 'toggle-followup-remote');
+        } else if (msg.action === 'toggle-autosend') {
+          safeSend(controlWin, 'toggle-autosend-remote');
         } else if (msg.action === 'toggle-overlay') {
           setOverlayVisible(!overlayVisible);
         } else if (msg.action === 'clear') {
@@ -658,6 +679,7 @@ if (!isPrimaryInstance) {
         }
       }
     });
+    mobileMirror.updateState({ autoSend: lastAutoSendState, overlayVisible });
     mobileMirror.start().catch((err) => {
       console.warn('[MobileMirror] Startup failed:', err.message);
     });
@@ -1085,28 +1107,32 @@ ipcMain.on('ask-followup', (_, q) => {
     safeSend(controlWin, 'ask-followup', q);
   });
   
+async function captureDesktopScreen() {
+  const { desktopCapturer } = require('electron');
+  // High-speed 1280x720 (720p HD) capture: keeps text & code 100% crisp while cutting visual token encoding overhead by 60%
+  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } });
+  if (!sources || sources.length === 0) return null;
+  const jpegBuffer = sources[0].thumbnail.toJPEG(75);
+  const base64 = 'data:image/jpeg;base64,' + jpegBuffer.toString('base64');
+
+  const screenshotsDir = path.join(userDataPath, 'screenshots');
+  await fs.promises.mkdir(screenshotsDir, { recursive: true });
+  const filename = `screenshot_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+  const filePath = path.join(screenshotsDir, filename);
+  await fs.promises.writeFile(filePath, jpegBuffer);
+  console.log('[Screen Capture] Saved screenshot to:', filePath, 'Size:', Math.round(base64.length / 1024), 'KB');
+  return { base64, filePath, filename };
+}
+
 ipcMain.on('capture-screen', async (_, options = {}) => {
   try {
-    const { desktopCapturer } = require('electron');
-    // High-speed 1280x720 (720p HD) capture: keeps text & code 100% crisp while cutting visual token encoding overhead by 60%
-    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1280, height: 720 } });
-    if (sources.length > 0) {
-      const jpegBuffer = sources[0].thumbnail.toJPEG(75);
-      const base64 = 'data:image/jpeg;base64,' + jpegBuffer.toString('base64');
-      
-      // Auto-save screenshot to disk asynchronously so event loop stays responsive
-      const screenshotsDir = path.join(userDataPath, 'screenshots');
-      await fs.promises.mkdir(screenshotsDir, { recursive: true });
-      const filename = `screenshot_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
-      const filePath = path.join(screenshotsDir, filename);
-      await fs.promises.writeFile(filePath, jpegBuffer);
-      console.log('[Screen Capture] Saved screenshot to:', filePath, 'Size:', Math.round(base64.length / 1024), 'KB');
-
+    const shot = await captureDesktopScreen();
+    if (shot) {
       if (options && options.isMultiPart) {
-        safeSend(overlayWin, 'screenshot-part-captured', { base64, filePath, filename });
+        safeSend(overlayWin, 'screenshot-part-captured', shot);
       } else {
-        safeSend(controlWin, 'process-screenshot', { base64, filePath, filename });
-        safeSend(overlayWin, 'screenshot-saved', { filePath, filename });
+        safeSend(controlWin, 'process-screenshot', shot);
+        safeSend(overlayWin, 'screenshot-saved', { filePath: shot.filePath, filename: shot.filename });
       }
     }
   } catch (err) {
