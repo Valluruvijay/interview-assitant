@@ -3,16 +3,34 @@ const path = require('path');
 const { escapeHtml, renderMarkdown } = require('./markdownRenderer');
 
 const MAX_INLINE_IMAGE_BYTES = 15 * 1024 * 1024;
+const MAX_EMBEDDED_IMAGES = 30;
+const ALLOWED_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
+function toImageDataUri(filePath, buffer) {
+  const ext = path.extname(filePath).toLowerCase();
+  if (!ALLOWED_IMAGE_EXTS.has(ext) || !buffer || buffer.length > MAX_INLINE_IMAGE_BYTES) return '';
+  const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
+  return `data:${mime};base64,${buffer.toString('base64')}`;
+}
 
 function loadScreenshotDataUri(filePath) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return '';
+    if (!filePath || !ALLOWED_IMAGE_EXTS.has(path.extname(filePath).toLowerCase())) return '';
+    if (!fs.existsSync(filePath)) return '';
     const stat = fs.statSync(filePath);
     if (!stat.isFile() || stat.size > MAX_INLINE_IMAGE_BYTES) return '';
-    const ext = path.extname(filePath).toLowerCase();
-    const mime = ext === '.png' ? 'image/png' : (ext === '.webp' ? 'image/webp' : 'image/jpeg');
-    const b64 = fs.readFileSync(filePath).toString('base64');
-    return `data:${mime};base64,${b64}`;
+    return toImageDataUri(filePath, fs.readFileSync(filePath));
+  } catch (_) {
+    return '';
+  }
+}
+
+async function loadScreenshotDataUriAsync(filePath) {
+  try {
+    if (!filePath || !ALLOWED_IMAGE_EXTS.has(path.extname(filePath).toLowerCase())) return '';
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile() || stat.size > MAX_INLINE_IMAGE_BYTES) return '';
+    return toImageDataUri(filePath, await fs.promises.readFile(filePath));
   } catch (_) {
     return '';
   }
@@ -51,57 +69,40 @@ function buildSessionReportText(session) {
   return content;
 }
 
-function buildSessionReportHtml(session) {
+function buildSessionItemCard(item, index, qCounter, duration, shotBlocksHtml) {
+  if (item.role === 'candidate') {
+    return `
+      <div class="card candidate">
+        <div class="label">👤 Candidate Note ${index + 1}</div>
+        <div class="q-text">${escapeHtml(item.text || '')}</div>
+      </div>`;
+  }
+  const durBadge = duration ? `<span class="badge">⏱️ ${escapeHtml(String(duration))}s</span>` : '';
+  const answerHtml = renderMarkdown(item.answer || '');
+  const shotNote = shotBlocksHtml ? `<div class="shot-gallery">${shotBlocksHtml}</div>` : '';
+  return `
+    <div class="card">
+      <div class="q-box">
+        <div class="q-head">
+          <span class="label">🎤 Question ${qCounter}</span>
+          ${durBadge}
+        </div>
+        <div class="q-text">${escapeHtml(item.question || '')}</div>
+        ${shotNote}
+      </div>
+      <div class="a-box">
+        <div class="a-label">🤖 AI Answer</div>
+        <div class="a-body">${answerHtml}</div>
+      </div>
+    </div>`;
+}
+
+function wrapSessionDocument(session, blocksHtml) {
   const s = session || {};
   const items = Array.isArray(s.qa) ? s.qa : [];
   const dateStr = s.date ? new Date(s.date).toLocaleString() : new Date().toLocaleString();
   const roleStr = escapeHtml(s.role || 'General');
   const companyStr = escapeHtml(s.company || 'N/A');
-
-  let lastTime = null;
-  let qCounter = 0;
-  const blocks = items.map((item, i) => {
-    if (item.role === 'candidate') {
-      return `
-        <div class="card candidate">
-          <div class="label">👤 Candidate Note ${i + 1}</div>
-          <div class="q-text">${escapeHtml(item.text || '')}</div>
-        </div>`;
-    }
-    qCounter++;
-    const res = computeItemDuration(item, lastTime);
-    lastTime = res.nextLastTimeMs;
-    const durBadge = res.duration ? `<span class="badge">⏱️ ${escapeHtml(String(res.duration))}s</span>` : '';
-    const answerHtml = renderMarkdown(item.answer || '');
-    const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
-    const shotBlocks = shotPaths.map((p, sIdx) => {
-      const dataUri = loadScreenshotDataUri(p);
-      if (!dataUri) {
-        return `<div class="shot-meta">📸 Screenshot Part ${sIdx + 1} unavailable (${escapeHtml(path.basename(p))})</div>`;
-      }
-      return `<div class="shot-card">
-        <div class="shot-caption">📸 Screenshot${shotPaths.length > 1 ? ` · Part ${sIdx + 1}` : ''}</div>
-        <img class="shot-img" src="${dataUri}" alt="Captured question screenshot" />
-      </div>`;
-    }).join('');
-    const shotNote = shotBlocks ? `<div class="shot-gallery">${shotBlocks}</div>` : '';
-
-    return `
-      <div class="card">
-        <div class="q-box">
-          <div class="q-head">
-            <span class="label">🎤 Question ${qCounter}</span>
-            ${durBadge}
-          </div>
-          <div class="q-text">${escapeHtml(item.question || '')}</div>
-          ${shotNote}
-        </div>
-        <div class="a-box">
-          <div class="a-label">🤖 AI Answer</div>
-          <div class="a-body">${answerHtml}</div>
-        </div>
-      </div>`;
-  }).join('\n');
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -321,9 +322,78 @@ function buildSessionReportHtml(session) {
       <span><strong>Interactions:</strong> ${items.length}</span>
     </div>
   </div>
-  ${blocks || '<p>No interactions recorded in this session.</p>'}
+  ${blocksHtml || '<p>No interactions recorded in this session.</p>'}
 </body>
 </html>`;
 }
 
-module.exports = { buildSessionReportText, buildSessionReportHtml };
+function formatShotBlock(p, sIdx, totalShots, dataUri, capped) {
+  if (!dataUri) {
+    const label = capped ? 'omitted to keep PDF lightweight' : 'unavailable';
+    return `<div class="shot-meta">📸 Screenshot Part ${sIdx + 1} ${label} (${escapeHtml(path.basename(p))})</div>`;
+  }
+  return `<div class="shot-card">
+    <div class="shot-caption">📸 Screenshot${totalShots > 1 ? ` · Part ${sIdx + 1}` : ''}</div>
+    <img class="shot-img" src="${escapeHtml(dataUri)}" alt="Captured question screenshot" />
+  </div>`;
+}
+
+function buildSessionReportHtml(session) {
+  const s = session || {};
+  const items = Array.isArray(s.qa) ? s.qa : [];
+  let lastTime = null;
+  let qCounter = 0;
+  let embeddedCount = 0;
+  const blocks = items.map((item, i) => {
+    if (item.role === 'candidate') return buildSessionItemCard(item, i, qCounter, null, '');
+    qCounter++;
+    const res = computeItemDuration(item, lastTime);
+    lastTime = res.nextLastTimeMs;
+    const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
+    const shotBlocks = shotPaths.map((p, sIdx) => {
+      if (embeddedCount >= MAX_EMBEDDED_IMAGES) {
+        return formatShotBlock(p, sIdx, shotPaths.length, '', true);
+      }
+      const dataUri = loadScreenshotDataUri(p);
+      if (dataUri) embeddedCount++;
+      return formatShotBlock(p, sIdx, shotPaths.length, dataUri, false);
+    }).join('');
+    return buildSessionItemCard(item, i, qCounter, res.duration, shotBlocks);
+  }).join('\n');
+  return wrapSessionDocument(s, blocks);
+}
+
+async function buildSessionReportHtmlAsync(session) {
+  const s = session || {};
+  const items = Array.isArray(s.qa) ? s.qa : [];
+  let lastTime = null;
+  let qCounter = 0;
+  let embeddedCount = 0;
+  const blocks = [];
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.role === 'candidate') {
+      blocks.push(buildSessionItemCard(item, i, qCounter, null, ''));
+      continue;
+    }
+    qCounter++;
+    const res = computeItemDuration(item, lastTime);
+    lastTime = res.nextLastTimeMs;
+    const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
+    const shotParts = [];
+    for (let sIdx = 0; sIdx < shotPaths.length; sIdx++) {
+      const p = shotPaths[sIdx];
+      if (embeddedCount >= MAX_EMBEDDED_IMAGES) {
+        shotParts.push(formatShotBlock(p, sIdx, shotPaths.length, '', true));
+        continue;
+      }
+      const dataUri = await loadScreenshotDataUriAsync(p);
+      if (dataUri) embeddedCount++;
+      shotParts.push(formatShotBlock(p, sIdx, shotPaths.length, dataUri, false));
+    }
+    blocks.push(buildSessionItemCard(item, i, qCounter, res.duration, shotParts.join('')));
+  }
+  return wrapSessionDocument(s, blocks.join('\n'));
+}
+
+module.exports = { buildSessionReportText, buildSessionReportHtml, buildSessionReportHtmlAsync };

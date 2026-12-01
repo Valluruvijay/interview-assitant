@@ -823,17 +823,17 @@ function renderTechGrid(filter = '') {
   const grid = $('techGrid');
   const term = filter.toLowerCase();
   let html = '';
-  
+
   for (const [cat, techs] of Object.entries(TECH_CATEGORIES)) {
     const filteredTechs = techs.filter(t => t.toLowerCase().includes(term));
     if (filteredTechs.length === 0) continue;
-    
+
     html += `<div class="tech-category">`;
-    html += `<div class="tech-category-title">${cat}</div>`;
+    html += `<div class="tech-category-title">${esc(cat)}</div>`;
     html += `<div class="tech-pills">`;
     filteredTechs.forEach(t => {
       const isSelected = selectedTechs.has(t);
-      html += `<div class="pill ${isSelected ? 'active' : ''}" onclick="toggleTech('${t}')">${esc(t)}</div>`;
+      html += `<div class="pill ${isSelected ? 'active' : ''}" data-tech="${esc(t)}" onclick="toggleTech(this.dataset.tech)">${esc(t)}</div>`;
     });
     html += `</div></div>`;
   }
@@ -850,7 +850,7 @@ function renderSelectedTechs() {
   selectedTechs.forEach(t => {
     html += `<div class="pill active" style="background:var(--accent);color:#fff;border-color:var(--accent);">
       ${esc(t)}
-      <button class="pill-remove" onclick="toggleTech('${t}')" style="display:flex;color:#fff;">✕</button>
+      <button class="pill-remove" data-tech="${esc(t)}" onclick="toggleTech(this.dataset.tech)" style="display:flex;color:#fff;">✕</button>
     </div>`;
   });
   area.innerHTML = html;
@@ -918,19 +918,27 @@ function refreshSetupStateFromInputs() {
   return { selRole, customRole };
 }
 
+const interviewStartTimers = [];
+function clearInterviewStartTimers() {
+  while (interviewStartTimers.length > 0) {
+    clearTimeout(interviewStartTimers.pop());
+  }
+}
+
 function beginInterviewListening() {
+  clearInterviewStartTimers();
   if (!isListening) {
     toggleMic();
-    setTimeout(() => ipcRenderer.send('mic-state-changed', true), 500);
+    interviewStartTimers.push(setTimeout(() => ipcRenderer.send('mic-state-changed', isListening), 500));
   }
   ipcRenderer.send('set-control-taskbar', true);
   setStatus('✓ Interview started — listening for questions');
   // Hide the app window
-  setTimeout(() => {
+  interviewStartTimers.push(setTimeout(() => {
     ipcRenderer.send('hide-control-window');
     ipcRenderer.send('show-overlay');
     ipcRenderer.send('sync-active-model', { provider: currentProvider, model: PROVIDERS[currentProvider].model });
-  }, 500);
+  }, 500));
 }
 
 async function startFullInterview() {
@@ -956,6 +964,7 @@ function saveSetupAndGoLive() {
 }
 
 function prepareInterview() {
+  clearInterviewStartTimers();
   // Extract all setup data
   const { selRole, customRole } = refreshSetupStateFromInputs();
   chatgptPromptApproved = false;
@@ -974,7 +983,7 @@ function prepareInterview() {
   // Show Loading Overlay
   $('setupOverlay').style.display = 'flex';
   
-  setTimeout(async () => {
+  interviewStartTimers.push(setTimeout(async () => {
     $('setupOverlay').style.display = 'none';
 
     const shouldStart = await showChatGPTPromptPreview();
@@ -986,15 +995,16 @@ function prepareInterview() {
     // Auto-start mic and hide window
     if (!isListening) {
         toggleMic();
-        setTimeout(() => ipcRenderer.send('mic-state-changed', true), 500);
+        interviewStartTimers.push(setTimeout(() => ipcRenderer.send('mic-state-changed', isListening), 500));
     }
     ipcRenderer.send('hide-control-window');
     ipcRenderer.send('show-overlay');
-  }, 1000);
+  }, 1000));
 }
 
 function endInterview() {
   try {
+    clearInterviewStartTimers();
     if (activeAbortController) {
       activeAbortController.abort();
       activeAbortController = null;
@@ -1007,15 +1017,21 @@ function endInterview() {
     // Show the app window first
     ipcRenderer.send('show-control-window');
     ipcRenderer.send('hide-overlay');
-    // Clear the overlay chat
+    // Clear the overlay chat and reset live session buffers cleanly for next interview
     ipcRenderer.send('answer-clear');
+    currentSessionId = null;
+    sessionStart = null;
+    currentSessionQA = [];
+    currentCandidateLog = [];
+    cachedSessionSystemPrompt = null;
+    window._sessions = null;
     document.querySelector('.tabs').style.display = 'flex';
     document.querySelector('.titlebar').style.display = 'flex';
     ipcRenderer.send('set-control-taskbar', false);
     switchTab('live', document.querySelector('.tabs .tab:nth-child(1)'));
     setStatus('Interview ended. Ready to start again.');
   } catch (err) {
-    alert("Error ending interview: " + err.message + "\n" + err.stack);
+    setStatus('❌ Error ending interview: ' + err.message);
   }
 }
 
@@ -1469,13 +1485,13 @@ async function mockAskQuestion(question) {
   handleSttEngineChange();
   window.savedMicDeviceId = s.selectedMicDeviceId || '';
 
-  if (s.cerebrasModel) PROVIDERS.cerebras.model = s.cerebrasModel;
-  if (s.grokModel) PROVIDERS.grok.model = s.grokModel;
-  if (s.geminiModel) PROVIDERS.gemini.model = s.geminiModel;
-  if (s.gemini2Model) PROVIDERS.gemini2.model = s.gemini2Model;
-  if (s.groqModel) PROVIDERS.groq.model = s.groqModel;
-  if (s.deepseekModel) PROVIDERS.deepseek.model = s.deepseekModel;
-  if (s.sarvamModel) PROVIDERS.sarvam.model = s.sarvamModel;
+  if (s.cerebrasModel && PROVIDERS.cerebras) PROVIDERS.cerebras.model = s.cerebrasModel;
+  if (s.grokModel && PROVIDERS.grok) PROVIDERS.grok.model = s.grokModel;
+  if (s.geminiModel && PROVIDERS.gemini) PROVIDERS.gemini.model = s.geminiModel;
+  if (s.gemini2Model && PROVIDERS.gemini2) PROVIDERS.gemini2.model = s.gemini2Model;
+  if (s.groqModel && PROVIDERS.groq) PROVIDERS.groq.model = s.groqModel;
+  if (s.deepseekModel && PROVIDERS.deepseek) PROVIDERS.deepseek.model = s.deepseekModel;
+  if (s.sarvamModel && PROVIDERS.sarvam) PROVIDERS.sarvam.model = s.sarvamModel;
 
   if (s.modelTemperature !== undefined) {
     window.currentTemperature = parseFloat(s.modelTemperature);
@@ -1583,7 +1599,7 @@ async function mockAskQuestion(question) {
   }
 
   const displays = await ipcRenderer.invoke('get-displays');
-  $('displaySelect').innerHTML = displays.map(d => `<option value="${d.index}">${d.label}</option>`).join('');
+  $('displaySelect').innerHTML = displays.map(d => `<option value="${esc(d.index)}">${esc(d.label)}</option>`).join('');
 
   initReferenceUpload();
   renderTechGrid();
@@ -1594,26 +1610,56 @@ async function mockAskQuestion(question) {
 })();
 
 // ── SAVE HELPERS ──────────────────────────────────────────
+let pendingSettingsPatch = {};
+let saveSettingsDebounceTimer = null;
+let saveApiKeyDebounceTimer = null;
+
+function flushPendingSettings() {
+  if (saveSettingsDebounceTimer) {
+    clearTimeout(saveSettingsDebounceTimer);
+    saveSettingsDebounceTimer = null;
+  }
+  const patch = pendingSettingsPatch;
+  pendingSettingsPatch = {};
+  if (!patch || Object.keys(patch).length === 0) return;
+  ipcRenderer.invoke('get-settings').then(s => ipcRenderer.invoke('save-settings', { ...s, ...patch })).catch(() => {});
+}
+
 function saveApiKey() {
   const key = $('apiKey').value.trim();
-  ipcRenderer.invoke('save-api-key', { provider: currentProvider, key });
+  const provider = currentProvider;
   if (!envConfig.savedApiKeys) envConfig.savedApiKeys = {};
-  envConfig.savedApiKeys[currentProvider] = key;
-  if (currentProvider === 'gemini') {
-    envConfig.savedApiKeys.gemini2 = key;
-    ipcRenderer.invoke('save-api-key', { provider: 'gemini2', key });
-    if ($('geminiSttApiKey')) $('geminiSttApiKey').value = key;
-    saveS({ geminiSttApiKey: key });
-  } else if (currentProvider === 'gemini2') {
+  envConfig.savedApiKeys[provider] = key;
+  if (provider === 'gemini' || provider === 'gemini2') {
     envConfig.savedApiKeys.gemini = key;
-    ipcRenderer.invoke('save-api-key', { provider: 'gemini', key });
+    envConfig.savedApiKeys.gemini2 = key;
     if ($('geminiSttApiKey')) $('geminiSttApiKey').value = key;
-    saveS({ geminiSttApiKey: key });
   }
-  saveS({ apiKey: key, provider: currentProvider });
   updateSttKeySyncUI();
+  if (saveApiKeyDebounceTimer) clearTimeout(saveApiKeyDebounceTimer);
+  saveApiKeyDebounceTimer = setTimeout(() => {
+    saveApiKeyDebounceTimer = null;
+    ipcRenderer.invoke('save-api-key', { provider, key }).catch(() => {});
+    if (provider === 'gemini' || provider === 'gemini2') {
+      const sibling = provider === 'gemini' ? 'gemini2' : 'gemini';
+      ipcRenderer.invoke('save-api-key', { provider: sibling, key }).catch(() => {});
+      saveS({ geminiSttApiKey: key, provider });
+    } else {
+      saveS({ provider });
+    }
+  }, 250);
 }
-function saveS(patch) { ipcRenderer.invoke('get-settings').then(s => ipcRenderer.invoke('save-settings', { ...s, ...patch })); }
+
+function saveS(patch) {
+  if (!patch || typeof patch !== 'object') return;
+  Object.assign(pendingSettingsPatch, patch);
+  if (saveSettingsDebounceTimer) clearTimeout(saveSettingsDebounceTimer);
+  saveSettingsDebounceTimer = setTimeout(flushPendingSettings, 220);
+}
+
+window.addEventListener('beforeunload', () => {
+  flushPendingSettings();
+});
 
 // ── REFERENCE MATERIAL ────────────────────────────────────
 function initReferenceUpload() {
@@ -1646,6 +1692,9 @@ function initReferenceUpload() {
   }
 }
 
+const MAX_UPLOAD_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_REFERENCE_FILES = 15;
+
 // ── CHUNK REFERENCE TEXT ──────────────────────────────────
 function chunkReferenceText(text) {
   const clean = String(text || '').replace(/\s+/g, ' ').trim();
@@ -1655,7 +1704,7 @@ function chunkReferenceText(text) {
   const overlap = 180;
   for (let i = 0; i < clean.length; i += size - overlap) {
     chunks.push(clean.slice(i, i + size));
-    if (chunks.length >= 600) break; // Supports entire 600+ page books!
+    if (chunks.length >= 400) break;
   }
   return chunks;
 }
@@ -1678,6 +1727,17 @@ async function parseFileObject(file) {
   const name = file.name || 'Document';
   const size = file.size || 0;
   const ext = (name.split('.').pop() || '').toLowerCase();
+  if (size > MAX_UPLOAD_FILE_BYTES) {
+    return {
+      name,
+      size,
+      type: ext,
+      text: '',
+      warning: 'File exceeds 25 MB limit and was skipped.',
+      chunks: [],
+      chunksLower: []
+    };
+  }
   let text = '';
   let warning = '';
 
@@ -1709,13 +1769,15 @@ async function parseFileObject(file) {
   }
 
   const chunks = chunkReferenceText(text || '');
+  const chunksLower = chunks.map(c => c.toLowerCase());
   return {
     name,
     size,
     type: ext,
     text: text || '',
     warning: warning || (text ? '' : (chunks.length ? '' : 'No text could be extracted.')),
-    chunks
+    chunks,
+    chunksLower
   };
 }
 
@@ -1731,6 +1793,8 @@ async function handleResumeFile(fileList) {
     const fileObj = await parseFileObject(files[0]);
     $('resumeUploadProgressFill').style.width = '85%';
     resumeFiles = [fileObj];
+    cachedSessionSystemPrompt = null;
+    chatgptPromptApproved = false;
     renderResumeFile();
     setStatus('✓ Parsed & Ready: ' + fileObj.name + ' (' + fileObj.chunks.length + ' chunks)');
   } catch (err) {
@@ -1777,6 +1841,8 @@ function renderResumeFile() {
 
 function removeResumeFile() {
   resumeFiles = [];
+  cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
   renderResumeFile();
   setStatus('Resume removed.');
 }
@@ -1790,14 +1856,17 @@ async function handleReferenceFiles(fileList) {
   $('uploadProgressFill').style.width = '25%';
   setStatus('⏳ Parsing reference material...');
   try {
-    for (let i = 0; i < files.length; i++) {
-      const fileObj = await parseFileObject(files[i]);
+    const remainingSlots = Math.max(0, MAX_REFERENCE_FILES - referenceFiles.length);
+    const toProcess = files.slice(0, remainingSlots);
+    for (let i = 0; i < toProcess.length; i++) {
+      const fileObj = await parseFileObject(toProcess[i]);
       referenceFiles.push(fileObj);
-      $('uploadProgressFill').style.width = Math.round(25 + (70 * (i + 1) / files.length)) + '%';
+      $('uploadProgressFill').style.width = Math.round(25 + (70 * (i + 1) / toProcess.length)) + '%';
     }
+    cachedSessionSystemPrompt = null;
     renderReferenceFiles();
-    const textCount = referenceFiles.filter(f => f.text || f.chunks.length).length;
-    setStatus(`✓ Parsed and ready: ${referenceFiles.length} reference document(s) loaded in session memory.`);
+    const skippedNote = files.length > remainingSlots ? ` (capped at ${MAX_REFERENCE_FILES} files)` : '';
+    setStatus(`✓ Parsed and ready: ${referenceFiles.length} reference document(s)${skippedNote}`);
   } catch (err) {
     setStatus('Extraction error: ' + err.message);
   } finally {
@@ -1843,6 +1912,7 @@ function renderReferenceFiles() {
 
 function removeReferenceFile(index) {
   referenceFiles.splice(index, 1);
+  cachedSessionSystemPrompt = null;
   renderReferenceFiles();
   setStatus(referenceFiles.length ? 'Reference file removed.' : 'All reference files removed.');
 }
@@ -1854,10 +1924,11 @@ function buildResumeContext(question) {
   if (file.text && file.text.length <= 9000) {
     return file.text;
   }
-  // Otherwise perform search-weighted retrieval
+  // Otherwise perform search-weighted retrieval using pre-lowercased chunks
   const queryTerms = tokenizeForSearch(`${question} ${jdTextData} ${Array.from(selectedTechs).join(' ')}`);
+  const lowerList = file.chunksLower || file.chunks.map(c => c.toLowerCase());
   const scored = file.chunks.map((chunk, index) => {
-    const haystack = chunk.toLowerCase();
+    const haystack = lowerList[index] || '';
     let score = 0;
     queryTerms.forEach(term => { if (haystack.includes(term)) score += 1; });
     return { score, index, text: chunk };
@@ -1879,8 +1950,9 @@ function buildReferenceContext(question) {
       scored.push({ score: 0, file: file.name, text: `[Attached ${file.type || 'file'}: ${file.name}. ${file.warning || 'No text was extracted.'}]` });
       continue;
     }
+    const lowerList = file.chunksLower || file.chunks.map(c => c.toLowerCase());
     file.chunks.forEach((chunk, index) => {
-      const haystack = chunk.toLowerCase();
+      const haystack = lowerList[index] || '';
       let score = 0;
       queryTerms.forEach(term => { if (haystack.includes(term)) score += 1; });
       scored.push({ score, file: file.name, index, text: chunk });
@@ -1988,18 +2060,342 @@ async function ensureLiveMicStream() {
   return micStream;
 }
 
+let isMicStarting = false;
+let geminiMicSourceNode = null;
+let geminiSysSourceNode = null;
+let whisperChunkTimer = null;
+let mockLoopTimer = null;
+let deviceRestartTimer = null;
+let transcriptUiTimer = null;
+let pendingTranscriptUiText = '';
+let waveformPulseTimer = null;
+const onlineReconnectHooks = new Map();
+let desktopSysAudioCtx = null;
+
+function safeCloseSocket(sock) {
+  if (!sock) return;
+  try { sock.onopen = null; sock.onmessage = null; sock.onerror = null; sock.onclose = null; } catch (_) {}
+  try {
+    if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
+      sock.close(1000, 'stopped');
+    }
+  } catch (_) {}
+}
+
+function safeStopStream(stream) {
+  if (!stream || typeof stream.getTracks !== 'function') return;
+  stream.getTracks().forEach(t => {
+    try { t.onended = null; t.stop(); } catch (_) {}
+  });
+}
+
+function registerOnlineHook(slot, fn) {
+  const prev = onlineReconnectHooks.get(slot);
+  if (prev) window.removeEventListener('online', prev);
+  const wrapped = () => {
+    onlineReconnectHooks.delete(slot);
+    if (isListening && !window.isSystemSuspended) fn();
+  };
+  onlineReconnectHooks.set(slot, wrapped);
+  window.addEventListener('online', wrapped, { once: true });
+}
+
+function clearOnlineHooks() {
+  for (const fn of onlineReconnectHooks.values()) {
+    window.removeEventListener('online', fn);
+  }
+  onlineReconnectHooks.clear();
+}
+
+function cleanupGeminiAudioPipeline(which) {
+  if (which === 'sys') {
+    if (geminiSysScriptProcessor) {
+      try { geminiSysScriptProcessor.onaudioprocess = null; } catch (_) {}
+      try { if (geminiSysScriptProcessor.port) geminiSysScriptProcessor.port.onmessage = null; } catch (_) {}
+      try { geminiSysScriptProcessor.disconnect(); } catch (_) {}
+      geminiSysScriptProcessor = null;
+    }
+    if (geminiSysSourceNode) {
+      try { geminiSysSourceNode.disconnect(); } catch (_) {}
+      geminiSysSourceNode = null;
+    }
+    if (geminiSysAudioCtx) {
+      try { geminiSysAudioCtx.close(); } catch (_) {}
+      geminiSysAudioCtx = null;
+    }
+  } else {
+    if (geminiScriptProcessor) {
+      try { geminiScriptProcessor.onaudioprocess = null; } catch (_) {}
+      try { if (geminiScriptProcessor.port) geminiScriptProcessor.port.onmessage = null; } catch (_) {}
+      try { geminiScriptProcessor.disconnect(); } catch (_) {}
+      geminiScriptProcessor = null;
+    }
+    if (geminiMicSourceNode) {
+      try { geminiMicSourceNode.disconnect(); } catch (_) {}
+      geminiMicSourceNode = null;
+    }
+    if (geminiAudioCtx) {
+      try { geminiAudioCtx.close(); } catch (_) {}
+      geminiAudioCtx = null;
+    }
+  }
+}
+
+function cleanupSysAnalyser() {
+  if (window.loudnessInterval) {
+    clearInterval(window.loudnessInterval);
+    window.loudnessInterval = null;
+  }
+  if (desktopSysAudioCtx) {
+    try { desktopSysAudioCtx.close(); } catch (_) {}
+    desktopSysAudioCtx = null;
+  } else if (sysAnalyser && sysAnalyser.context) {
+    try { sysAnalyser.context.close(); } catch (_) {}
+  }
+  sysAnalyser = null;
+  sysAudioData = null;
+}
+
+function bytesToBase64Fast(uint8) {
+  let binary = '';
+  const chunkLen = 8192;
+  for (let i = 0; i < uint8.length; i += chunkLen) {
+    binary += String.fromCharCode.apply(null, uint8.subarray(i, i + chunkLen));
+  }
+  return btoa(binary);
+}
+
+const GEMINI_PCM_WORKLET_CODE = `
+class Pcm16WorkletProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this._buf = new Int16Array(4096);
+    this._pos = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      let s = ch[i];
+      if (s > 1) s = 1; else if (s < -1) s = -1;
+      this._buf[this._pos++] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      if (this._pos >= this._buf.length) {
+        const out = this._buf;
+        this._buf = new Int16Array(4096);
+        this._pos = 0;
+        this.port.postMessage(out.buffer, [out.buffer]);
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('pcm16-worklet', Pcm16WorkletProcessor);
+`;
+
+async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn) {
+  const source = audioCtx.createMediaStreamSource(stream);
+  const muteGain = audioCtx.createGain();
+  muteGain.gain.value = 0;
+  let processorNode = null;
+
+  if (audioCtx.audioWorklet && typeof AudioWorkletNode === 'function') {
+    const blob = new Blob([GEMINI_PCM_WORKLET_CODE], { type: 'application/javascript' });
+    const url = URL.createObjectURL(blob);
+    try {
+      await audioCtx.audioWorklet.addModule(url);
+      if (!isListening || audioCtx.state === 'closed') return;
+      const workletNode = new AudioWorkletNode(audioCtx, 'pcm16-worklet');
+      workletNode.port.onmessage = (ev) => {
+        const sock = getSocket();
+        if (!isListening || window.isSystemSuspended || !sock || sock.readyState !== WebSocket.OPEN || !isReadyFn()) return;
+        const b64 = bytesToBase64Fast(new Uint8Array(ev.data));
+        sock.send(JSON.stringify({
+          realtimeInput: { audio: { mimeType: `audio/pcm;rate=${audioCtx.sampleRate || 16000}`, data: b64 } }
+        }));
+      };
+      source.connect(workletNode);
+      workletNode.connect(muteGain);
+      muteGain.connect(audioCtx.destination);
+      processorNode = workletNode;
+    } catch (_) {
+      processorNode = null;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  if (!processorNode) {
+    const sp = audioCtx.createScriptProcessor(4096, 1, 1);
+    const pcm16 = new Int16Array(4096);
+    const bytes = new Uint8Array(pcm16.buffer);
+    sp.onaudioprocess = (e) => {
+      const sock = getSocket();
+      if (!isListening || window.isSystemSuspended || !sock || sock.readyState !== WebSocket.OPEN || !isReadyFn()) return;
+      const inputData = e.inputBuffer.getChannelData(0);
+      for (let i = 0; i < inputData.length; i++) {
+        let s = inputData[i];
+        if (s > 1) s = 1; else if (s < -1) s = -1;
+        pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+      }
+      sock.send(JSON.stringify({
+        realtimeInput: { audio: { mimeType: `audio/pcm;rate=${audioCtx.sampleRate || 16000}`, data: bytesToBase64Fast(bytes) } }
+      }));
+    };
+    source.connect(sp);
+    sp.connect(muteGain);
+    muteGain.connect(audioCtx.destination);
+    processorNode = sp;
+  }
+
+  if (which === 'sys') {
+    geminiSysSourceNode = source;
+    geminiSysScriptProcessor = processorNode;
+  } else {
+    geminiMicSourceNode = source;
+    geminiScriptProcessor = processorNode;
+  }
+}
+
+function pulseWaveform() {
+  const wf = $('waveform');
+  if (!wf) return;
+  wf.style.opacity = '0.5';
+  if (waveformPulseTimer) clearTimeout(waveformPulseTimer);
+  waveformPulseTimer = setTimeout(() => {
+    waveformPulseTimer = null;
+    const el = $('waveform');
+    if (el) el.style.opacity = '1';
+  }, 100);
+}
+
+function scheduleInterviewerUiUpdate(text) {
+  pendingTranscriptUiText = text;
+  if (!transcriptUiTimer) {
+    transcriptUiTimer = setTimeout(() => {
+      transcriptUiTimer = null;
+      if (!isListening && !pendingTranscriptUiText) return;
+      const tEl = $('transcript');
+      if (tEl) tEl.innerHTML = `<span class="t-final">${esc(pendingTranscriptUiText)}</span>`;
+      ipcRenderer.send('interviewer-interim', pendingTranscriptUiText);
+    }, 80);
+  }
+}
+
+function appendCappedTranscript(prev, addition, maxChars = 8000) {
+  const combined = ((prev ? prev + ' ' : '') + addition).trim();
+  return combined.length > maxChars ? combined.slice(-maxChars) : combined;
+}
+
+async function acquireDesktopSystemCapture() {
+  let sysStream = null;
+  let audioOnlyStream = null;
+  const sysDeviceId = sysDeviceSelect?.value || 'desktop';
+  if (sysDeviceId === 'desktop') {
+    const desktopSourceId = await ipcRenderer.invoke('get-desktop-audio-source');
+    if (desktopSourceId) {
+      logDebug('✅ Requesting System Audio from desktopSourceId: ' + desktopSourceId);
+      try {
+        // Request minimal 1fps video constraint to avoid full-screen 30fps compositor overhead
+        sysStream = await navigator.mediaDevices.getUserMedia({
+          audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } },
+          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId, maxWidth: 64, maxHeight: 64, maxFrameRate: 1 } }
+        });
+      } catch (_) {
+        sysStream = await navigator.mediaDevices.getUserMedia({
+          audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } },
+          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } }
+        });
+      }
+    }
+  } else {
+    logDebug('✅ Requesting System Audio from Loopback Device: ' + sysDeviceId);
+    const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    sysStream = await navigator.mediaDevices.getUserMedia({
+      audio: { ...base, deviceId: { exact: sysDeviceId } },
+      video: false
+    });
+  }
+
+  if (sysStream && sysStream.getAudioTracks().length > 0) {
+    systemStream = sysStream;
+    bindTrackLifecycle(sysStream, 'system');
+    audioOnlyStream = new MediaStream(sysStream.getAudioTracks());
+    cleanupSysAnalyser();
+    try {
+      desktopSysAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = desktopSysAudioCtx.createMediaStreamSource(audioOnlyStream);
+      sysAnalyser = desktopSysAudioCtx.createAnalyser();
+      sysAnalyser.fftSize = 2048;
+      source.connect(sysAnalyser);
+      sysAudioData = new Uint8Array(sysAnalyser.fftSize);
+
+      window.lastInterviewerLoudTime = null;
+      window.interviewerSpeaking = false;
+      window.loudnessInterval = setInterval(() => {
+        if (!isListening || window.isSystemSuspended || !sysAnalyser) return;
+        sysAnalyser.getByteTimeDomainData(sysAudioData);
+        let sumSquares = 0;
+        for (let i = 0; i < sysAudioData.length; i++) {
+          const normalized = (sysAudioData[i] - 128) / 128;
+          sumSquares += normalized * normalized;
+        }
+        const rms = Math.sqrt(sumSquares / sysAudioData.length);
+        const isLoudNow = rms > 0.001 && (20 * Math.log10(rms)) > silenceThresholdDb;
+
+        if (isLoudNow) {
+          window.interviewerSpeaking = true;
+          window.lastInterviewerLoudTime = Date.now();
+          window.answerFiredThisSession = false;
+        }
+
+        if (!isLongQuestionMode && !isGenerating && isListening &&
+            window.interviewerSpeaking && window.lastInterviewerLoudTime &&
+            !window.answerFiredThisSession) {
+          const timeSinceLoud = Date.now() - window.lastInterviewerLoudTime;
+          if (timeSinceLoud >= silenceDelayMs) {
+            const textToCheck = window.currentInterviewerText || '';
+            if (textToCheck.replace(/[^a-zA-Z0-9]/g, '').trim().length >= 6) {
+              window.interviewerSpeaking = false;
+              window.lastInterviewerLoudTime = null;
+              window.answerFiredThisSession = true;
+              finalTranscript = textToCheck;
+              window.currentInterviewerText = '';
+              triggerAnswer();
+            } else {
+              window.interviewerSpeaking = false;
+              window.lastInterviewerLoudTime = null;
+            }
+          }
+        }
+      }, 100);
+    } catch (e) { console.warn('AudioContext failed', e); }
+    return { sysStream, audioOnlyStream };
+  }
+  safeStopStream(sysStream);
+  systemStream = null;
+  return { sysStream: null, audioOnlyStream: null };
+}
+
 function scheduleSelfHealingRestart(reason = 'audio-health-check') {
   if (!isListening || window.isSystemSuspended) return;
   if (selfHealTimer) clearTimeout(selfHealTimer);
   selfHealTimer = setTimeout(async () => {
+    selfHealTimer = null;
     if (!isListening || window.isSystemSuspended) return;
     console.log(`[Audio] 🔄 Performing self-healing audio restart (${reason})...`);
-    
+
     // 1. Safely stop active recorders
     try { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch(_) {}
     try { if (sysMediaRecorder && sysMediaRecorder.state === 'recording') sysMediaRecorder.stop(); } catch(_) {}
-    
-    // 2. Re-acquire mic
+
+    // 2. If system stream tracks died, clear/re-acquire once so watchdog doesn't spin every 15s
+    if (reason === 'watchdog-sys-ended' || (systemStream && !isStreamAlive(systemStream))) {
+      safeStopStream(systemStream);
+      systemStream = null;
+      cleanupSysAnalyser();
+    }
+
+    // 3. Re-acquire mic
     const freshMic = await ensureLiveMicStream();
     if (!freshMic) {
       console.warn('[Audio] Self-heal: Mic hardware unavailable, retrying via exponential backoff');
@@ -2007,11 +2403,10 @@ function scheduleSelfHealingRestart(reason = 'audio-health-check') {
       return;
     }
 
-    // 3. Resume AudioContext if suspended
+    // 4. Resume AudioContexts if suspended
     try {
       if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'suspended') {
         await sysAnalyser.context.resume();
-        console.log('[Audio] sysAnalyser context resumed');
       }
       if (geminiAudioCtx && geminiAudioCtx.state === 'suspended') {
         await geminiAudioCtx.resume();
@@ -2021,7 +2416,7 @@ function scheduleSelfHealingRestart(reason = 'audio-health-check') {
       }
     } catch (_) {}
 
-    // 4. Reconnect active STT engine with fresh stream
+    // 5. Reconnect active STT engine with fresh stream
     if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
       if (window.activeGeminiReconnect) window.activeGeminiReconnect();
     } else {
@@ -2034,28 +2429,23 @@ function startAudioWatchdog() {
   if (audioWatchdogTimer) clearInterval(audioWatchdogTimer);
   audioWatchdogTimer = setInterval(() => {
     if (!isListening || window.isSystemSuspended) return;
-    
-    // 1. Check if mic stream tracks died
+
     if (micStream && !isStreamAlive(micStream)) {
       console.warn('[Audio Watchdog] Mic stream tracks ended while listening. Triggering self-heal...');
       scheduleSelfHealingRestart('watchdog-mic-ended');
       return;
     }
 
-    // 2. Check if sys stream tracks died (if running)
     if (systemStream && !isStreamAlive(systemStream)) {
       console.warn('[Audio Watchdog] System stream tracks ended while listening.');
       scheduleSelfHealingRestart('watchdog-sys-ended');
       return;
     }
 
-    // 3. Check AudioContext state
     if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'suspended') {
-      console.log('[Audio Watchdog] sysAnalyser AudioContext was suspended, resuming...');
       sysAnalyser.context.resume().catch(() => {});
     }
 
-    // 4. Inactivity Buffer Flush: Clear stale noise if no speech for >5 minutes
     const idleMs = Date.now() - (window.lastSpeechOrActivityTime || Date.now());
     if (idleMs > 5 * 60 * 1000) {
       if (finalTranscript || window.currentInterviewerText || candidateTranscript) {
@@ -2069,23 +2459,18 @@ function startAudioWatchdog() {
       }
     }
 
-    // 5. WebSocket Connection Health Check: Auto-revive disconnected STT sockets
     if (sttEngine === 'deepgram') {
       if (dgSysSocket && (dgSysSocket.readyState === WebSocket.CLOSING || dgSysSocket.readyState === WebSocket.CLOSED) && systemStream) {
-        console.warn('[Audio Watchdog] Deepgram sys socket is closed/closing while listening. Reconnecting...');
         connectSysSocket();
       }
       if (dgSocket && (dgSocket.readyState === WebSocket.CLOSING || dgSocket.readyState === WebSocket.CLOSED) && micStream) {
-        console.warn('[Audio Watchdog] Deepgram mic socket is closed/closing while listening. Reconnecting...');
         connectMicSocket();
       }
     } else if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
       if (geminiSysSocket && (geminiSysSocket.readyState === WebSocket.CLOSING || geminiSysSocket.readyState === WebSocket.CLOSED) && systemStream) {
-        console.warn('[Audio Watchdog] Gemini sys socket is closed/closing while listening. Reconnecting...');
         connectGeminiSysSocket();
       }
       if (geminiSocket && (geminiSocket.readyState === WebSocket.CLOSING || geminiSocket.readyState === WebSocket.CLOSED) && micStream) {
-        console.warn('[Audio Watchdog] Gemini mic socket is closed/closing while listening. Reconnecting...');
         connectGeminiMicSocket();
       }
     }
@@ -2160,6 +2545,16 @@ function showCandidateTranscript(text) {
   // $('transcript').innerHTML = `<span class=\"t-final\" style=\"color:var(--accent);\">You: ${esc(cleanText)}</span>`; // Hidden per user request
 }
 
+function restartMicSafely() {
+  if (deviceRestartTimer) clearTimeout(deviceRestartTimer);
+  deviceRestartTimer = setTimeout(async () => {
+    deviceRestartTimer = null;
+    if (!isListening) return;
+    stopMic();
+    await startMic();
+  }, 300);
+}
+
 async function handleMicDeviceChange() {
   const select = $('micDeviceSelect');
   if (!select) return;
@@ -2175,8 +2570,7 @@ async function handleMicDeviceChange() {
     showMicError('Selected mic is unavailable: ' + err.message);
   }
   if (isListening) {
-    stopMic();
-    startMic();
+    restartMicSafely();
   }
 }
 
@@ -2187,8 +2581,7 @@ function handleSysDeviceChange() {
   saveS({ selectedSysDeviceId: sysSelect.value });
   setStatus('Interviewer Audio Source changed.');
   if (isListening) {
-    stopMic();
-    startMic();
+    restartMicSafely();
   }
 }
 
@@ -2197,11 +2590,11 @@ async function loadAudioDevices() {
     const devices = await navigator.mediaDevices.enumerateDevices();
     const audioInputs = devices.filter(d => d.kind === 'audioinput');
     
-    // Update Microphone Select
+    // Update Microphone Select (escape labels and IDs cleanly)
     const select = $('micDeviceSelect');
     if (select) {
       const prevValue = select.value || window.savedMicDeviceId || '';
-      select.innerHTML = audioInputs.map(d => `<option value="${d.deviceId}">${d.label || 'Microphone ' + (audioInputs.indexOf(d) + 1)}</option>`).join('');
+      select.innerHTML = audioInputs.map((d, idx) => `<option value="${esc(d.deviceId)}">${esc(d.label || 'Microphone ' + (idx + 1))}</option>`).join('');
       if (prevValue && Array.from(select.options).some(o => o.value === prevValue)) {
         select.value = prevValue;
       } else {
@@ -2216,7 +2609,7 @@ async function loadAudioDevices() {
     if (sysSelect) {
       const prevSysValue = sysSelect.value || window.savedSysDeviceId || 'desktop';
       sysSelect.innerHTML = `<option value="desktop">Auto-Detect System Audio</option>` + 
-        audioInputs.map(d => `<option value="${d.deviceId}">[Loopback] ${d.label || 'Input ' + (audioInputs.indexOf(d) + 1)}</option>`).join('');
+        audioInputs.map((d, idx) => `<option value="${esc(d.deviceId)}">[Loopback] ${esc(d.label || 'Input ' + (idx + 1))}</option>`).join('');
       if (prevSysValue && Array.from(sysSelect.options).some(o => o.value === prevSysValue)) {
         sysSelect.value = prevSysValue;
       }
@@ -2231,11 +2624,9 @@ async function loadAudioDevices() {
 navigator.mediaDevices.addEventListener('devicechange', async () => {
   console.log('[Audio] Device change detected — refreshing device list');
   await loadAudioDevices();
-  // If mic is actively listening, restart it with the new device
   if (isListening) {
     console.log('[Audio] Restarting mic with updated device...');
-    stopMic();
-    setTimeout(() => toggleMic(), 500);
+    restartMicSafely();
   }
 });
 
@@ -2318,38 +2709,44 @@ async function transcribeChunk(blob) {
 }
 
 async function startMic() {
-  if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
-    let geminiKey = ($('geminiSttApiKey')?.value?.trim()?.startsWith('AIza') ? $('geminiSttApiKey').value.trim() : '') ||
-                    (window._rawSettings?.geminiSttApiKey?.startsWith('AIza') ? window._rawSettings.geminiSttApiKey : '') ||
-                    (window._rawSettings?.apiKeys?.gemini?.startsWith('AIza') ? window._rawSettings.apiKeys.gemini : '') ||
-                    (window._rawSettings?.apiKeys?.gemini2?.startsWith('AIza') ? window._rawSettings.apiKeys.gemini2 : '') ||
-                    (envConfig?.savedApiKeys?.gemini?.startsWith('AIza') ? envConfig.savedApiKeys.gemini : '') ||
-                    (envConfig?.savedApiKeys?.gemini2?.startsWith('AIza') ? envConfig.savedApiKeys.gemini2 : '') ||
-                    ($('apiKey')?.value?.trim()?.startsWith('AIza') ? $('apiKey').value.trim() : '');
-    const modelTag = sttEngine === 'gemini38' ? 'models/gemini-3.8-live' : 'models/gemini-3.5-transcribe-live';
-    const label = sttEngine === 'gemini38' ? 'Gemini 3.8 Live' : 'Gemini 3.5 Transcribe Live';
-    if (!geminiKey) {
-      showMicError(`Please enter your Google AI Studio API Key for ${label}.`);
-      return;
+  if (isMicStarting || isListening) return;
+  isMicStarting = true;
+  try {
+    if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
+      let geminiKey = ($('geminiSttApiKey')?.value?.trim()?.startsWith('AIza') ? $('geminiSttApiKey').value.trim() : '') ||
+                      (window._rawSettings?.geminiSttApiKey?.startsWith('AIza') ? window._rawSettings.geminiSttApiKey : '') ||
+                      (window._rawSettings?.apiKeys?.gemini?.startsWith('AIza') ? window._rawSettings.apiKeys.gemini : '') ||
+                      (window._rawSettings?.apiKeys?.gemini2?.startsWith('AIza') ? window._rawSettings.apiKeys.gemini2 : '') ||
+                      (envConfig?.savedApiKeys?.gemini?.startsWith('AIza') ? envConfig.savedApiKeys.gemini : '') ||
+                      (envConfig?.savedApiKeys?.gemini2?.startsWith('AIza') ? envConfig.savedApiKeys.gemini2 : '') ||
+                      ($('apiKey')?.value?.trim()?.startsWith('AIza') ? $('apiKey').value.trim() : '');
+      const modelTag = sttEngine === 'gemini38' ? 'models/gemini-3.8-live' : 'models/gemini-3.5-transcribe-live';
+      const label = sttEngine === 'gemini38' ? 'Gemini 3.8 Live' : 'Gemini 3.5 Transcribe Live';
+      if (!geminiKey) {
+        showMicError(`Please enter your Google AI Studio API Key for ${label}.`);
+        return;
+      }
+      if (!geminiKey.startsWith('AIza')) {
+        showMicError(`${label} needs a Google AI Studio API key (starts with "AIza…"). The key currently loaded is not a Google key, so the Live socket would be rejected.`);
+        return;
+      }
+      console.log(`[Audio] Starting ${label} STT (${modelTag})...`);
+      await startGeminiLiveMic(geminiKey, modelTag);
+    } else {
+      // Deepgram Nova-3 — never embed or fall back to hardcoded keys in source
+      const dgKey = ($('deepgramApiKey')?.value?.trim()) ||
+                    (window._rawSettings?.deepgramApiKey?.trim()) ||
+                    (window._rawSettings?.apiKeys?.deepgram?.trim()) ||
+                    '';
+      if (!dgKey) {
+        showMicError('Please enter your Deepgram API Key.');
+        return;
+      }
+      console.log('[Audio] Starting Deepgram Nova-3 STT...');
+      await startDeepgramMic(dgKey);
     }
-    if (!geminiKey.startsWith('AIza')) {
-      showMicError(`${label} needs a Google AI Studio API key (starts with "AIza…"). The key currently loaded is not a Google key, so the Live socket would be rejected.`);
-      return;
-    }
-    console.log(`[Audio] Starting ${label} STT (${modelTag})...`);
-    await startGeminiLiveMic(geminiKey, modelTag);
-  } else {
-    // Deepgram Nova-3
-    let dgKey = $('deepgramApiKey')?.value?.trim() || '2434fd4b4d2d2960cc386b154687fccf5178a6e7';
-    if (dgKey.startsWith('gsk_') || dgKey.length !== 40) {
-      dgKey = '2434fd4b4d2d2960cc386b154687fccf5178a6e7';
-    }
-    if (!dgKey) {
-      showMicError('Please enter your Deepgram API Key.');
-      return;
-    }
-    console.log('[Audio] Starting Deepgram Nova-3 STT...');
-    await startDeepgramMic(dgKey);
+  } finally {
+    isMicStarting = false;
   }
 }
 
@@ -2641,6 +3038,14 @@ function startNativeSpeech(SR) {
 }
 
 
+function pushCandidateLog(text) {
+  if (!text) return;
+  currentCandidateLog.push({ text, time: new Date().toISOString() });
+  if (currentCandidateLog.length > 500) {
+    currentCandidateLog.splice(0, currentCandidateLog.length - 500);
+  }
+}
+
 async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcribe-live') {
   const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
   if (!apiKey) { showMicError('Enter your Google Gemini API key first for Gemini 3.5 Transcribe Live.'); return; }
@@ -2651,93 +3056,11 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
   // 1. RAW SYSTEM AUDIO (ZOOM/TEAMS)
   let sysStream = null;
   let audioOnlyStream = null;
-  const sysDeviceId = sysDeviceSelect?.value || 'desktop';
-
   try {
-    if (sysDeviceId === 'desktop') {
-      const desktopSourceId = await ipcRenderer.invoke('get-desktop-audio-source');
-      if (desktopSourceId) {
-        logDebug('✅ Requesting System Audio from desktopSourceId: ' + desktopSourceId);
-        sysStream = await navigator.mediaDevices.getUserMedia({
-          audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } },
-          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } }
-        });
-      }
-    } else {
-      logDebug('✅ Requesting System Audio from Loopback Device: ' + sysDeviceId);
-      const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
-      sysStream = await navigator.mediaDevices.getUserMedia({
-        audio: { ...base, deviceId: { exact: sysDeviceId } },
-        video: false
-      });
-    }
-
-    if (sysStream && sysStream.getAudioTracks().length > 0) {
-      systemStream = sysStream;
-      bindTrackLifecycle(sysStream, 'gemini-sys');
-      audioOnlyStream = new MediaStream(sysStream.getAudioTracks());
-
-      try {
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-        const source = audioCtx.createMediaStreamSource(audioOnlyStream);
-        sysAnalyser = audioCtx.createAnalyser();
-        sysAnalyser.fftSize = 2048;
-        source.connect(sysAnalyser);
-        sysAudioData = new Uint8Array(sysAnalyser.fftSize);
-
-        if (window.loudnessInterval) clearInterval(window.loudnessInterval);
-        window.lastInterviewerLoudTime = null;
-        window.interviewerSpeaking = false;
-        window.loudnessInterval = setInterval(() => {
-          if (!isListening || !sysAnalyser) return;
-          sysAnalyser.getByteTimeDomainData(sysAudioData);
-          let sumSquares = 0;
-          for (let i = 0; i < sysAudioData.length; i++) {
-            const normalized = (sysAudioData[i] - 128) / 128;
-            sumSquares += normalized * normalized;
-          }
-          const rms = Math.sqrt(sumSquares / sysAudioData.length);
-          let isLoudNow = false;
-          if (rms > 0.001) {
-            const currentLoudnessDb = 20 * Math.log10(rms);
-            if (currentLoudnessDb > silenceThresholdDb) {
-              isLoudNow = true;
-            }
-          }
-
-          if (isLoudNow) {
-            window.interviewerSpeaking = true;
-            window.lastInterviewerLoudTime = Date.now();
-            window.answerFiredThisSession = false;
-          }
-
-          if (!isLongQuestionMode && !isGenerating && isListening && 
-              window.interviewerSpeaking && window.lastInterviewerLoudTime &&
-              !window.answerFiredThisSession) {
-            const timeSinceLoud = Date.now() - window.lastInterviewerLoudTime;
-            if (timeSinceLoud >= silenceDelayMs) {
-              const textToCheck = window.currentInterviewerText || '';
-              if (textToCheck.replace(/[^a-zA-Z0-9]/g, '').trim().length >= 6) {
-                window.interviewerSpeaking = false;
-                window.lastInterviewerLoudTime = null;
-                window.answerFiredThisSession = true;
-                finalTranscript = textToCheck;
-                window.currentInterviewerText = '';
-                triggerAnswer();
-              } else {
-                window.interviewerSpeaking = false;
-                window.lastInterviewerLoudTime = null;
-              }
-            }
-          }
-        }, 80);
-      } catch(e) { console.warn('AudioContext failed', e); }
-
-      logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached for Gemini Live!');
-    } else {
-      sysStream = null;
-      audioOnlyStream = null;
-    }
+    const captured = await acquireDesktopSystemCapture();
+    sysStream = captured.sysStream;
+    audioOnlyStream = captured.audioOnlyStream;
+    if (sysStream) logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached for Gemini Live!');
   } catch (e) {
     logDebug('❌ System audio loopback failed: ' + e.message);
     audioOnlyStream = null;
@@ -2757,6 +3080,9 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
       await loadAudioDevices();
       setActiveMicLabel(getTrackLabel(micStream));
     } catch(fallbackErr) {
+      safeStopStream(sysStream);
+      systemStream = null;
+      cleanupSysAnalyser();
       showMicError(`Mic access denied: ${fallbackErr.message}`);
       return;
     }
@@ -2784,7 +3110,7 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     if (!isListening || window.isSystemSuspended || isPracticeMode) return;
     if (micReconnectTimer) clearTimeout(micReconnectTimer);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      window.addEventListener('online', () => { if (isListening && !window.isSystemSuspended) scheduleGeminiMicReconnect(500); }, { once: true });
+      registerOnlineHook('gemini-mic', () => scheduleGeminiMicReconnect(500));
       return;
     }
     const delay = customDelay !== null ? customDelay : Math.min(20000, 1500 * Math.pow(1.5, micReconnectAttempts) + Math.random() * 500);
@@ -2801,7 +3127,7 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     if (!isListening || window.isSystemSuspended) return;
     if (sysReconnectTimer) clearTimeout(sysReconnectTimer);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      window.addEventListener('online', () => { if (isListening && !window.isSystemSuspended) scheduleGeminiSysReconnect(500); }, { once: true });
+      registerOnlineHook('gemini-sys', () => scheduleGeminiSysReconnect(500));
       return;
     }
     const delay = customDelay !== null ? customDelay : Math.min(20000, 1500 * Math.pow(1.5, sysReconnectAttempts) + Math.random() * 500);
@@ -2820,13 +3146,16 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     if (!isListening || !streamToUse || window.isSystemSuspended) return;
 
     try {
-      if (geminiSysSocket) {
-        try { geminiSysSocket.onclose = null; geminiSysSocket.onerror = null; geminiSysSocket.close(); } catch (_) {}
-      }
+      safeCloseSocket(geminiSysSocket);
       geminiSysSetupDone = false;
-      geminiSysSocket = new WebSocket(geminiWsUrl);
+      const sock = new WebSocket(geminiWsUrl);
+      geminiSysSocket = sock;
 
-      geminiSysSocket.onopen = () => {
+      sock.onopen = async () => {
+        if (!isListening || window.isSystemSuspended || geminiSysSocket !== sock) {
+          safeCloseSocket(sock);
+          return;
+        }
         logDebug('✅ Gemini 3.5 Transcribe Live (System) WebSocket OPENED!');
         sysReconnectAttempts = 0;
         const setupMsg = {
@@ -2843,48 +3172,28 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             }
           }
         };
-        geminiSysSocket.send(JSON.stringify(setupMsg));
+        sock.send(JSON.stringify(setupMsg));
 
         try {
-          if (geminiSysAudioCtx) { try { geminiSysAudioCtx.close(); } catch {} }
+          cleanupGeminiAudioPipeline('sys');
           geminiSysAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-          const source = geminiSysAudioCtx.createMediaStreamSource(streamToUse);
-          geminiSysScriptProcessor = geminiSysAudioCtx.createScriptProcessor(4096, 1, 1);
-          source.connect(geminiSysScriptProcessor);
-          geminiSysScriptProcessor.connect(geminiSysAudioCtx.destination);
           if (geminiSysAudioCtx.state === 'suspended') {
             geminiSysAudioCtx.resume().catch(e => logDebug('❌ Failed to resume sys audio ctx: ' + e));
           }
-
-          geminiSysScriptProcessor.onaudioprocess = (e) => {
-            if (!isListening || !geminiSysSocket || geminiSysSocket.readyState !== WebSocket.OPEN || !geminiSysSetupDone) return;
-            const inputData = e.inputBuffer.getChannelData(0);
-            const pcm16 = new Int16Array(inputData.length);
-            for (let i = 0; i < inputData.length; i++) {
-              let s = Math.max(-1, Math.min(1, inputData[i]));
-              pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-            }
-            const bytes = new Uint8Array(pcm16.buffer);
-            let binary = '';
-            const chunkLen = 8192;
-            for (let i = 0; i < bytes.length; i += chunkLen) {
-              binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkLen));
-            }
-            geminiSysSocket.send(JSON.stringify({
-              realtimeInput: {
-                audio: {
-                  mimeType: `audio/pcm;rate=${geminiSysAudioCtx?.sampleRate || 16000}`,
-                  data: btoa(binary)
-                }
-              }
-            }));
-          };
+          await attachGeminiPcmNode(
+            geminiSysAudioCtx,
+            streamToUse,
+            'sys',
+            () => geminiSysSocket,
+            () => geminiSysSetupDone && geminiSysSocket === sock
+          );
         } catch (audioErr) {
           logDebug('❌ Gemini AudioContext init error: ' + audioErr.message);
         }
       };
 
-      geminiSysSocket.onmessage = async (msg) => {
+      sock.onmessage = async (msg) => {
+        window.lastSpeechOrActivityTime = Date.now();
         try {
           const data = JSON.parse(await wsPayload(msg));
           if (data.setupComplete) {
@@ -2904,27 +3213,22 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           const inputText = (sc?.interimInputTranscription?.text || sc?.inputTranscription?.text || modelParts || '').trim();
 
           if (isGenerating) {
-            // Ignore speech while an answer is generating to prevent previous question tails from leaking
             geminiSysTurnText = '';
             geminiSysCommitted = '';
             return;
           }
 
-          // triggerAnswer() / pending rejection clears finalTranscript once consumed
           if (!finalTranscript && (geminiSysCommitted || geminiSysTurnText)) {
             geminiSysCommitted = '';
             geminiSysTurnText = '';
           }
 
           if (inputText) {
-            // Interim transcripts are cumulative for the current turn, so replace
             geminiSysTurnText = inputText;
-            finalTranscript = (geminiSysCommitted + ' ' + geminiSysTurnText).trim();
+            finalTranscript = appendCappedTranscript(geminiSysCommitted, geminiSysTurnText);
 
-            $('waveform').style.opacity = '0.5';
-            setTimeout(() => $('waveform').style.opacity = '1', 100);
-            $('transcript').innerHTML = `<span class="t-final">${esc(finalTranscript)}</span>`;
-            ipcRenderer.send('interviewer-interim', finalTranscript);
+            pulseWaveform();
+            scheduleInterviewerUiUpdate(finalTranscript);
             window.currentInterviewerText = finalTranscript;
 
             if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
@@ -2938,9 +3242,8 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             }
           }
 
-          // End of an utterance: promote the turn text into the committed buffer
           if (data?.voiceActivity?.type === 'ACTIVITY_END' && geminiSysTurnText) {
-            geminiSysCommitted = (geminiSysCommitted + ' ' + geminiSysTurnText).trim();
+            geminiSysCommitted = appendCappedTranscript(geminiSysCommitted, geminiSysTurnText);
             geminiSysTurnText = '';
             finalTranscript = geminiSysCommitted;
             window.currentInterviewerText = finalTranscript;
@@ -2950,12 +3253,12 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         }
       };
 
-      geminiSysSocket.onerror = (err) => {
+      sock.onerror = () => {
         logDebug('❌ Gemini 3.5 Transcribe Live socket error');
         showMicError('Gemini Transcribe socket error. Check your Google API key and internet connection.');
       };
 
-      geminiSysSocket.onclose = (e) => {
+      sock.onclose = (e) => {
         logDebug(`⚠ Gemini Transcribe socket closed (${e.code || 'no-code'}). Reconnecting if still listening...`);
         if (!geminiSysSetupDone) {
           setStatus(`⚠ Gemini Live closed before setup (code ${e.code || 'none'}) — check the model ID and Google key.`);
@@ -2974,13 +3277,16 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
   function connectGeminiMicSocket() {
     if (!isListening || !micStream || isPracticeMode || window.isSystemSuspended) return;
     try {
-      if (geminiSocket) {
-        try { geminiSocket.onclose = null; geminiSocket.onerror = null; geminiSocket.close(); } catch (_) {}
-      }
+      safeCloseSocket(geminiSocket);
       geminiSetupDone = false;
-      geminiSocket = new WebSocket(geminiWsUrl);
+      const sock = new WebSocket(geminiWsUrl);
+      geminiSocket = sock;
 
-      geminiSocket.onopen = () => {
+      sock.onopen = async () => {
+        if (!isListening || window.isSystemSuspended || geminiSocket !== sock) {
+          safeCloseSocket(sock);
+          return;
+        }
         micReconnectAttempts = 0;
         const setupMsg = {
           setup: {
@@ -2993,46 +3299,26 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             }
           }
         };
-        geminiSocket.send(JSON.stringify(setupMsg));
+        sock.send(JSON.stringify(setupMsg));
 
         try {
-          if (geminiAudioCtx) { try { geminiAudioCtx.close(); } catch {} }
+          cleanupGeminiAudioPipeline('mic');
           geminiAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 });
-          const source = geminiAudioCtx.createMediaStreamSource(micStream);
-          geminiScriptProcessor = geminiAudioCtx.createScriptProcessor(4096, 1, 1);
-          source.connect(geminiScriptProcessor);
-          geminiScriptProcessor.connect(geminiAudioCtx.destination);
           if (geminiAudioCtx.state === 'suspended') {
             geminiAudioCtx.resume().catch(e => logDebug('❌ Failed to resume mic audio ctx: ' + e));
           }
-
-          geminiScriptProcessor.onaudioprocess = (e) => {
-            if (!isListening || !geminiSocket || geminiSocket.readyState !== WebSocket.OPEN || !geminiSetupDone) return;
-            const inputData = e.inputBuffer.getChannelData(0);
-            const pcm16 = new Int16Array(inputData.length);
-            for (let i = 0; i < inputData.length; i++) {
-              let s = Math.max(-1, Math.min(1, inputData[i]));
-              pcm16[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-            }
-            const bytes = new Uint8Array(pcm16.buffer);
-            let binary = '';
-            const chunkLen = 8192;
-            for (let i = 0; i < bytes.length; i += chunkLen) {
-              binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkLen));
-            }
-            geminiSocket.send(JSON.stringify({
-              realtimeInput: {
-                audio: {
-                  mimeType: `audio/pcm;rate=${geminiAudioCtx?.sampleRate || 16000}`,
-                  data: btoa(binary)
-                }
-              }
-            }));
-          };
-        } catch (audioErr) {}
+          await attachGeminiPcmNode(
+            geminiAudioCtx,
+            micStream,
+            'mic',
+            () => geminiSocket,
+            () => geminiSetupDone && geminiSocket === sock
+          );
+        } catch (_) {}
       };
 
-      geminiSocket.onmessage = async (msg) => {
+      sock.onmessage = async (msg) => {
+        window.lastSpeechOrActivityTime = Date.now();
         try {
           const data = JSON.parse(await wsPayload(msg));
           if (data.setupComplete) {
@@ -3049,27 +3335,27 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           const inputText = (sc?.interimInputTranscription?.text || sc?.inputTranscription?.text || modelParts || '').trim();
           if (inputText) {
             geminiMicTurnText = inputText;
-            candidateTranscript = (candidateFinalTranscript + ' ' + geminiMicTurnText).trim();
+            candidateTranscript = appendCappedTranscript(candidateFinalTranscript, geminiMicTurnText, 4000);
             ipcRenderer.send('candidate-interim', candidateTranscript);
           }
           const micTurnEnded = (data?.voiceActivity?.type === 'ACTIVITY_END') || sc?.turnComplete;
           if (micTurnEnded && geminiMicTurnText) {
-            const utterance = (candidateFinalTranscript + ' ' + geminiMicTurnText).trim();
+            const utterance = appendCappedTranscript(candidateFinalTranscript, geminiMicTurnText, 4000);
             geminiMicTurnText = '';
             candidateFinalTranscript = '';
             candidateTranscript = '';
             ipcRenderer.send('candidate-spoke', utterance);
-            currentCandidateLog.push({ text: utterance, time: new Date().toISOString() });
+            pushCandidateLog(utterance);
           }
-        } catch(e) {}
+        } catch(_) {}
       };
 
-      geminiSocket.onclose = () => {
+      sock.onclose = () => {
         if (isListening && !window.isSystemSuspended && !isPracticeMode) {
           scheduleGeminiMicReconnect();
         }
       };
-    } catch(err) {}
+    } catch(_) {}
   }
 
   window.activeMicReconnectScheduler = scheduleGeminiMicReconnect;
@@ -3087,105 +3373,17 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
 
 async function startDeepgramMic(apiKey) {
   const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
-  
+
   if (!apiKey) { showMicError('Enter your Deepgram API key first.'); return; }
 
   // 1. RAW SYSTEM AUDIO (ZOOM/TEAMS)
   let sysStream = null;
   let audioOnlyStream = null;
-  const sysDeviceId = sysDeviceSelect?.value || 'desktop';
-
   try {
-    if (sysDeviceId === 'desktop') {
-      const desktopSourceId = await ipcRenderer.invoke('get-desktop-audio-source');
-      if (desktopSourceId) {
-        logDebug('✅ Requesting System Audio from desktopSourceId: ' + desktopSourceId);
-        sysStream = await navigator.mediaDevices.getUserMedia({
-          audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } },
-          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } }
-        });
-      }
-    } else {
-      logDebug('✅ Requesting System Audio from Loopback Device: ' + sysDeviceId);
-      const base = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
-      sysStream = await navigator.mediaDevices.getUserMedia({
-        audio: { ...base, deviceId: { exact: sysDeviceId } },
-        video: false
-      });
-    }
-
-    if (sysStream && sysStream.getAudioTracks().length > 0) {
-        systemStream = sysStream;
-        bindTrackLifecycle(sysStream, 'system');
-        // create a separate audio‑only stream for MediaRecorder (avoids video‑track issues)
-        audioOnlyStream = new MediaStream(sysStream.getAudioTracks());
-        
-        try {
-          const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-          const source = audioCtx.createMediaStreamSource(audioOnlyStream);
-          sysAnalyser = audioCtx.createAnalyser();
-          sysAnalyser.fftSize = 2048;
-          source.connect(sysAnalyser);
-          sysAudioData = new Uint8Array(sysAnalyser.fftSize);
-
-          if (window.loudnessInterval) clearInterval(window.loudnessInterval);
-          window.lastInterviewerLoudTime = null;   // null = "no speech detected yet"
-          window.interviewerSpeaking = false;
-          window.loudnessInterval = setInterval(() => {
-            if (!isListening || !sysAnalyser) return;
-            sysAnalyser.getByteTimeDomainData(sysAudioData);
-            let sumSquares = 0;
-            for (let i = 0; i < sysAudioData.length; i++) {
-              const normalized = (sysAudioData[i] - 128) / 128;
-              sumSquares += normalized * normalized;
-            }
-            const rms = Math.sqrt(sumSquares / sysAudioData.length);
-            let isLoudNow = false;
-            if (rms > 0.001) {
-              const currentLoudnessDb = 20 * Math.log10(rms);
-              if (currentLoudnessDb > silenceThresholdDb) {
-                isLoudNow = true;
-              }
-            }
-
-            if (isLoudNow) {
-              // Interviewer is actively speaking — keep pushing the loud time forward
-              window.interviewerSpeaking = true;
-              window.lastInterviewerLoudTime = Date.now();
-              window.answerFiredThisSession = false; // reset guard once they speak again
-            }
-
-            // Only fire AFTER speech was confirmed AND silenceDelayMs of true silence has passed
-            // Guard: never fire twice for the same speech session
-            if (!isLongQuestionMode && !isGenerating && isListening && 
-                window.interviewerSpeaking && window.lastInterviewerLoudTime &&
-                !window.answerFiredThisSession) {
-              const timeSinceLoud = Date.now() - window.lastInterviewerLoudTime;
-              if (timeSinceLoud >= silenceDelayMs) {  // delay threshold reached
-                const textToCheck = window.currentInterviewerText || '';
-                if (textToCheck.replace(/[^a-zA-Z0-9]/g, '').trim().length >= 6) {
-                  window.interviewerSpeaking = false;
-                  window.lastInterviewerLoudTime = null;
-                  window.answerFiredThisSession = true; // lock: prevent second fire
-                  finalTranscript = textToCheck;
-                  window.currentInterviewerText = '';
-                  triggerAnswer();
-                } else {
-                  // Silence gap passed but no transcript yet — reset and wait
-                  window.interviewerSpeaking = false;
-                  window.lastInterviewerLoudTime = null;
-                }
-              }
-            }
-          }, 80);
-        } catch(e) { console.warn('AudioContext failed', e); }
-
-        // Do NOT disable the video track, as it kills the audio on Windows WebRTC!
-        logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached!');
-      } else {
-        sysStream = null;
-        audioOnlyStream = null;
-      }
+    const captured = await acquireDesktopSystemCapture();
+    sysStream = captured.sysStream;
+    audioOnlyStream = captured.audioOnlyStream;
+    if (sysStream) logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached!');
   } catch (e) {
     logDebug('❌ System audio loopback failed: ' + e.message);
     audioOnlyStream = null;
@@ -3196,15 +3394,18 @@ async function startDeepgramMic(apiKey) {
     micStream = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints(), video: false });
     bindTrackLifecycle(micStream, 'mic');
     logDebug('✅ Microphone captured');
-    await loadAudioDevices(); // Refresh list now that we definitely have permission
+    await loadAudioDevices();
     setActiveMicLabel(getTrackLabel(micStream));
   } catch(err) {
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
       bindTrackLifecycle(micStream, 'mic');
-      await loadAudioDevices(); // Refresh list now that we definitely have permission
+      await loadAudioDevices();
       setActiveMicLabel(getTrackLabel(micStream));
     } catch(fallbackErr) {
+      safeStopStream(sysStream);
+      systemStream = null;
+      cleanupSysAnalyser();
       showMicError(`Mic access denied: ${fallbackErr.message}`);
       return;
     }
@@ -3246,9 +3447,7 @@ async function startDeepgramMic(apiKey) {
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       console.log('[Deepgram STT] Network offline. Waiting for "online" event before reconnecting mic...');
-      window.addEventListener('online', () => {
-        if (isListening && !window.isSystemSuspended) scheduleMicReconnect(500);
-      }, { once: true });
+      registerOnlineHook('dg-mic', () => scheduleMicReconnect(500));
       return;
     }
 
@@ -3272,9 +3471,8 @@ async function startDeepgramMic(apiKey) {
     if (sysReconnectTimer) clearTimeout(sysReconnectTimer);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      window.addEventListener('online', () => {
-        if (isListening && !window.isSystemSuspended) scheduleSysReconnect(500);
-      }, { once: true });
+      console.log('[Deepgram STT] Network offline. Waiting for "online" event before reconnecting sys...');
+      registerOnlineHook('dg-sys', () => scheduleSysReconnect(500));
       return;
     }
 
@@ -3297,20 +3495,25 @@ async function startDeepgramMic(apiKey) {
       return;
     }
     try {
-      if (dgSocket) {
-        try { dgSocket.onopen = null; dgSocket.onmessage = null; dgSocket.onerror = null; dgSocket.onclose = null; dgSocket.close(); } catch (_) {}
-      }
-      dgSocket = new WebSocket(wsUrl, ['token', apiKey]);
-      dgSocket.onopen = () => {
+      safeCloseSocket(dgSocket);
+      const sock = new WebSocket(wsUrl, ['token', apiKey]);
+      dgSocket = sock;
+      sock.onopen = () => {
+        if (!isListening || window.isSystemSuspended || dgSocket !== sock) {
+          safeCloseSocket(sock);
+          return;
+        }
         logDebug('✅ Deepgram WebSocket (Mic) OPENED!');
         micReconnectAttempts = 0;
         try {
-          if (mediaRecorder) { try { mediaRecorder.stop(); } catch{} }
+          if (mediaRecorder) {
+            try { mediaRecorder.ondataavailable = null; mediaRecorder.onstop = null; if (mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch {}
+          }
           mediaRecorder = new MediaRecorder(micStream, { mimeType });
-          mediaRecorder.ondataavailable = e => { 
-            if (e.data.size > 0 && dgSocket?.readyState === WebSocket.OPEN) {
+          mediaRecorder.ondataavailable = e => {
+            if (e.data.size > 0 && dgSocket === sock && sock.readyState === WebSocket.OPEN) {
               window.lastSpeechOrActivityTime = Date.now();
-              dgSocket.send(e.data); 
+              sock.send(e.data);
             }
           };
           mediaRecorder.start(250);
@@ -3321,7 +3524,7 @@ async function startDeepgramMic(apiKey) {
         }
       };
 
-      dgSocket.onmessage = (msg) => {
+      sock.onmessage = (msg) => {
         window.lastSpeechOrActivityTime = Date.now();
         try {
           const data = JSON.parse(msg.data);
@@ -3329,11 +3532,8 @@ async function startDeepgramMic(apiKey) {
 
           const transcript = data?.channel?.alternatives?.[0]?.transcript?.trim();
           if (transcript) {
-            $('waveform').style.opacity = '0.5';
-            setTimeout(() => $('waveform').style.opacity = '1', 100);
+            pulseWaveform();
 
-            // ── CROSS-TALK SUPPRESSION ──────────────────────────────────
-            // In Practice Mode the mic IS the interviewer, so comparing against itself would suppress it
             const interviewerText = (window.currentInterviewerText || '').toLowerCase();
             const micText = transcript.toLowerCase();
             let isCrossTalk = false;
@@ -3344,27 +3544,22 @@ async function startDeepgramMic(apiKey) {
               const matchRatio = micWords.length > 0 ? matchCount / micWords.length : 0;
               if (matchRatio >= 0.55) {
                 isCrossTalk = true;
-                console.log('[Mic] Cross-talk suppressed (speaker bleed):', transcript);
               }
             }
 
             if (!isCrossTalk) {
               const treatMicAsInterviewer = isPracticeMode || !sysStream;
               if (treatMicAsInterviewer) {
-                // In Practice Mode OR when no system meeting audio is running, treat Mic as Interviewer
                 let fullText = '';
-                if (data.is_final) { 
-                  finalTranscript += (finalTranscript ? ' ' : '') + transcript; 
-                  finalTranscript = finalTranscript.trim(); 
-                  fullText = finalTranscript; 
-                } else { 
-                  fullText = (finalTranscript ? finalTranscript + ' ' : '') + transcript; 
+                if (data.is_final) {
+                  finalTranscript = appendCappedTranscript(finalTranscript, transcript);
+                  fullText = finalTranscript;
+                } else {
+                  fullText = appendCappedTranscript(finalTranscript, transcript);
                 }
-                $('transcript').innerHTML = `<span class="t-final">${esc(fullText)}</span>`;
+                scheduleInterviewerUiUpdate(fullText);
                 window.currentInterviewerText = fullText;
-                ipcRenderer.send('interviewer-interim', fullText);
 
-                // Simple silence timer for Practice Mode
                 if (window.practiceSilenceTimer) clearTimeout(window.practiceSilenceTimer);
                 if (!isLongQuestionMode && !isGenerating && data.is_final && finalTranscript.length > 5) {
                   window.practiceSilenceTimer = setTimeout(() => {
@@ -3374,23 +3569,22 @@ async function startDeepgramMic(apiKey) {
                   }, 1200);
                 }
               } else {
-                // Normal Mode: Candidate handling
-                const liveCandidateText = (candidateFinalTranscript ? candidateFinalTranscript + ' ' : '') + transcript;
-                candidateTranscript = liveCandidateText.trim();
-                showCandidateTranscript(candidateTranscript);
-                ipcRenderer.send('candidate-interim', candidateTranscript);
+                const liveCandidateText = appendCappedTranscript(candidateFinalTranscript, transcript, 4000);
+                candidateTranscript = liveCandidateText;
                 if (data.is_final) {
-                  candidateFinalTranscript = (candidateFinalTranscript ? candidateFinalTranscript + ' ' : '') + transcript;
-                  candidateFinalTranscript = candidateFinalTranscript.trim();
+                  candidateFinalTranscript = appendCappedTranscript(candidateFinalTranscript, transcript, 4000);
                   candidateTranscript = candidateFinalTranscript;
                   showCandidateTranscript(candidateTranscript);
                   ipcRenderer.send('candidate-interim', candidateTranscript);
                   if (data.speech_final || data.type === 'UtteranceEnd') {
                     ipcRenderer.send('candidate-spoke', candidateTranscript);
-                    currentCandidateLog.push({ text: candidateTranscript, time: new Date().toISOString() });
+                    pushCandidateLog(candidateTranscript);
                     candidateFinalTranscript = '';
                     candidateTranscript = '';
                   }
+                } else {
+                  showCandidateTranscript(candidateTranscript);
+                  ipcRenderer.send('candidate-interim', candidateTranscript);
                 }
               }
             }
@@ -3398,18 +3592,18 @@ async function startDeepgramMic(apiKey) {
             candidateTranscript = candidateFinalTranscript.trim();
             showCandidateTranscript(candidateTranscript);
             ipcRenderer.send('candidate-spoke', candidateTranscript);
-            currentCandidateLog.push({ text: candidateTranscript, time: new Date().toISOString() });
+            pushCandidateLog(candidateTranscript);
             candidateFinalTranscript = '';
             candidateTranscript = '';
           }
         } catch(e) {
           logDebug('❌ Deepgram mic parse error: ' + e.message);
         }
-      };      
-      dgSocket.onerror = (err) => {
+      };
+      sock.onerror = () => {
         logDebug('❌ Deepgram mic socket error');
       };
-      dgSocket.onclose = (e) => {
+      sock.onclose = (e) => {
         logDebug(`⚠ Deepgram mic socket closed (${e.code || 'no-code'}). Reconnecting with backoff...`);
         if (isListening && !window.isSystemSuspended) {
           scheduleMicReconnect();
@@ -3427,49 +3621,50 @@ async function startDeepgramMic(apiKey) {
   function connectSysSocket() {
     if (!isListening || !systemStream || window.isSystemSuspended) return;
     try {
-      if (dgSysSocket) {
-        try { dgSysSocket.onopen = null; dgSysSocket.onmessage = null; dgSysSocket.onerror = null; dgSysSocket.onclose = null; dgSysSocket.close(); } catch (_) {}
-      }
-      dgSysSocket = new WebSocket(wsUrl, ['token', apiKey]);
-      dgSysSocket.onopen = () => {
+      safeCloseSocket(dgSysSocket);
+      const sock = new WebSocket(wsUrl, ['token', apiKey]);
+      dgSysSocket = sock;
+      sock.onopen = () => {
+        if (!isListening || window.isSystemSuspended || dgSysSocket !== sock) {
+          safeCloseSocket(sock);
+          return;
+        }
         logDebug('✅ Deepgram WebSocket (System) OPENED!');
         sysReconnectAttempts = 0;
         try {
-          if (sysMediaRecorder) { try { sysMediaRecorder.stop(); } catch{} }
+          if (sysMediaRecorder) {
+            try { sysMediaRecorder.ondataavailable = null; sysMediaRecorder.onstop = null; if (sysMediaRecorder.state === 'recording') sysMediaRecorder.stop(); } catch{}
+          }
           sysMediaRecorder = new MediaRecorder(audioOnlyStream, { mimeType });
-          sysMediaRecorder.ondataavailable = e => { 
-            if (e.data.size > 0 && dgSysSocket?.readyState === WebSocket.OPEN) {
+          sysMediaRecorder.ondataavailable = e => {
+            if (e.data.size > 0 && dgSysSocket === sock && sock.readyState === WebSocket.OPEN) {
               window.lastSpeechOrActivityTime = Date.now();
-              dgSysSocket.send(e.data); 
+              sock.send(e.data);
             }
           };
           sysMediaRecorder.start(250);
         } catch (sysErr) {}
       };
 
-      dgSysSocket.onmessage = (msg) => {
+      sock.onmessage = (msg) => {
         try {
           window.lastSpeechOrActivityTime = Date.now();
           const data = JSON.parse(msg.data);
           if (data.type === 'Metadata') return;
           const transcript = data?.channel?.alternatives?.[0]?.transcript?.trim();
-          if (isGenerating) {
-            // Discard audio while generating so answers or trailing words never leak into the next question
-            return;
-          }
+          if (isGenerating) return;
           if (transcript) {
-            $('waveform').style.opacity = '0.5';
-            setTimeout(() => $('waveform').style.opacity = '1', 100);
-
+            pulseWaveform();
             let fullText = '';
-            if (data.is_final) { finalTranscript += (finalTranscript ? ' ' : '') + transcript; finalTranscript = finalTranscript.trim(); fullText = finalTranscript; } 
-            else { fullText = (finalTranscript ? finalTranscript + ' ' : '') + transcript; }
-            $('transcript').innerHTML = `<span class="t-final">${esc(fullText)}</span>`;
-            ipcRenderer.send('interviewer-interim', fullText);
-            
-            window.currentInterviewerText = fullText; // always store latest text for the timer
+            if (data.is_final) {
+              finalTranscript = appendCappedTranscript(finalTranscript, transcript);
+              fullText = finalTranscript;
+            } else {
+              fullText = appendCappedTranscript(finalTranscript, transcript);
+            }
+            scheduleInterviewerUiUpdate(fullText);
+            window.currentInterviewerText = fullText;
 
-            // Fallback: If volume-based sysAnalyser misses it, rely on Deepgram's text pace
             if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
             if (!isLongQuestionMode && !isGenerating && data.is_final && finalTranscript.length > 5) {
               window.sysSilenceTimer = setTimeout(() => {
@@ -3477,14 +3672,12 @@ async function startDeepgramMic(apiKey) {
                   console.log('[Fallback] Triggering answer via text silence timer');
                   triggerAnswer();
                 }
-              }, PAUSE_MS + 300); // slightly longer than the volume based one
+              }, PAUSE_MS + 300);
             }
-          } else if (data.type === 'UtteranceEnd') {
-            // Utterance ended: do NOT resurrect previously consumed questions into finalTranscript
           }
         } catch(e) {}
       };
-      dgSysSocket.onclose = () => {
+      sock.onclose = () => {
         if (isListening && systemStream && !window.isSystemSuspended) {
           scheduleSysReconnect();
         }
@@ -3532,7 +3725,10 @@ async function startWhisperMic() {
         setStatus('🧪 Mock transcript ready — auto-asking…');
         submitOrQueue(finalTranscript);
       }
-      if (isListening) setTimeout(mockChunkLoop, 5000);
+      if (isListening) {
+        if (mockLoopTimer) clearTimeout(mockLoopTimer);
+        mockLoopTimer = setTimeout(mockChunkLoop, 5000);
+      }
     }
     mockChunkLoop();
     return;
@@ -3566,25 +3762,30 @@ async function startWhisperMic() {
     if (!isStreamAlive(micStream)) {
       console.warn('[Whisper] Mic stream ended or missing, re-acquiring hardware...');
       ensureLiveMicStream().then(s => {
-        if (s && isListening && !window.isSystemSuspended) setTimeout(recordChunk, 1000);
+        if (s && isListening && !window.isSystemSuspended) {
+          if (whisperChunkTimer) clearTimeout(whisperChunkTimer);
+          whisperChunkTimer = setTimeout(recordChunk, 1000);
+        }
       });
       return;
     }
     audioChunks = [];
     const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
     try {
-      mediaRecorder = new MediaRecorder(micStream, { mimeType });
+      const rec = new MediaRecorder(micStream, { mimeType });
+      mediaRecorder = rec;
 
-      mediaRecorder.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
-      mediaRecorder.onstop = async () => {
+      rec.ondataavailable = e => { if (e.data.size > 0) audioChunks.push(e.data); };
+      rec.onstop = async () => {
+        if (!isListening || mediaRecorder !== rec) return;
         const blob = new Blob(audioChunks, { type: mimeType });
         $('micSub').textContent = `Transcribing… (${Math.round(blob.size/1024)}KB)`;
         setStatus('Transcribing audio chunk…');
         const text = await transcribeChunk(blob);
+        if (!isListening) return;
         if (text && text.trim().length > 5) {
           window.lastSpeechOrActivityTime = Date.now();
-          finalTranscript += ' ' + text.trim();
-          finalTranscript = finalTranscript.trim();
+          finalTranscript = appendCappedTranscript(finalTranscript, text.trim());
           $('transcript').innerHTML = `<span class="t-final">${esc(finalTranscript)}</span>`;
           $('manualQ').value = finalTranscript;
           setStatus(`Transcript updated — auto-asking in ${(silenceDelayMs / 1000).toFixed(1)}s…`);
@@ -3604,11 +3805,18 @@ async function startWhisperMic() {
         if (isListening && !window.isSystemSuspended) recordChunk();
       };
 
-      mediaRecorder.start();
-      setTimeout(() => { if (mediaRecorder.state === 'recording') mediaRecorder.stop(); }, CHUNK_MS);
+      rec.start();
+      if (whisperChunkTimer) clearTimeout(whisperChunkTimer);
+      whisperChunkTimer = setTimeout(() => {
+        whisperChunkTimer = null;
+        if (rec && rec.state === 'recording') rec.stop();
+      }, CHUNK_MS);
     } catch (mrErr) {
       console.error('[Whisper] recordChunk failed:', mrErr.message);
-      if (isListening && !window.isSystemSuspended) setTimeout(recordChunk, 2000);
+      if (isListening && !window.isSystemSuspended) {
+        if (whisperChunkTimer) clearTimeout(whisperChunkTimer);
+        whisperChunkTimer = setTimeout(recordChunk, 2000);
+      }
     }
   }
 
@@ -3617,11 +3825,21 @@ async function startWhisperMic() {
 
 function stopMic() {
   isListening = false;
+  isMicStarting = false;
+  clearOnlineHooks();
   if (micReconnectTimer) { clearTimeout(micReconnectTimer); micReconnectTimer = null; }
   if (sysReconnectTimer) { clearTimeout(sysReconnectTimer); sysReconnectTimer = null; }
   if (selfHealTimer) { clearTimeout(selfHealTimer); selfHealTimer = null; }
   if (audioWatchdogTimer) { clearInterval(audioWatchdogTimer); audioWatchdogTimer = null; }
   if (dgHeartbeatTimer) { clearInterval(dgHeartbeatTimer); dgHeartbeatTimer = null; }
+  if (whisperChunkTimer) { clearTimeout(whisperChunkTimer); whisperChunkTimer = null; }
+  if (mockLoopTimer) { clearTimeout(mockLoopTimer); mockLoopTimer = null; }
+  if (deviceRestartTimer) { clearTimeout(deviceRestartTimer); deviceRestartTimer = null; }
+  if (transcriptUiTimer) { clearTimeout(transcriptUiTimer); transcriptUiTimer = null; pendingTranscriptUiText = ''; }
+  if (waveformPulseTimer) { clearTimeout(waveformPulseTimer); waveformPulseTimer = null; }
+  if (window.sysSilenceTimer) { clearTimeout(window.sysSilenceTimer); window.sysSilenceTimer = null; }
+  if (window.practiceSilenceTimer) { clearTimeout(window.practiceSilenceTimer); window.practiceSilenceTimer = null; }
+  clearTimeout(silenceTimer);
   micReconnectAttempts = 0;
   sysReconnectAttempts = 0;
   window.activeMicReconnectScheduler = null;
@@ -3629,49 +3847,38 @@ function stopMic() {
   window.activeDeepgramReconnect = null;
   window.activeGeminiReconnect = null;
   try { recognition && recognition.stop(); } catch {}
-  try { mediaRecorder && mediaRecorder.state === 'recording' && mediaRecorder.stop(); } catch {}
-  try { systemMediaRecorder && systemMediaRecorder.state === 'recording' && systemMediaRecorder.stop(); } catch {}
-  try { sysMediaRecorder && sysMediaRecorder.state === 'recording' && sysMediaRecorder.stop(); } catch {}
-  try { micStream && micStream.getTracks().forEach(t => t.stop()); } catch {}
-  try { systemStream && systemStream.getTracks().forEach(t => t.stop()); } catch {}
-  try { dgSocket && dgSocket.readyState === WebSocket.OPEN && dgSocket.close(1000, 'stopped'); } catch {}
-  try { dgSysSocket && dgSysSocket.readyState === WebSocket.OPEN && dgSysSocket.close(1000, 'stopped'); } catch {}
-  try { dgSystemSocket && dgSystemSocket.readyState === WebSocket.OPEN && dgSystemSocket.close(1000, 'stopped'); } catch {}
-  try { geminiSocket && geminiSocket.readyState === WebSocket.OPEN && geminiSocket.close(1000, 'stopped'); } catch {}
-  try { geminiSysSocket && geminiSysSocket.readyState === WebSocket.OPEN && geminiSysSocket.close(1000, 'stopped'); } catch {}
-  try { geminiAudioCtx && geminiAudioCtx.close(); } catch {}
-  try { geminiSysAudioCtx && geminiSysAudioCtx.close(); } catch {}
-  try { geminiScriptProcessor && geminiScriptProcessor.disconnect(); } catch {}
-  try { geminiSysScriptProcessor && geminiSysScriptProcessor.disconnect(); } catch {}
+  [mediaRecorder, systemMediaRecorder, sysMediaRecorder].forEach(rec => {
+    if (!rec) return;
+    try { rec.ondataavailable = null; rec.onstop = null; if (rec.state === 'recording') rec.stop(); } catch {}
+  });
+  safeStopStream(micStream);
+  safeStopStream(systemStream);
+  safeCloseSocket(dgSocket);
+  safeCloseSocket(dgSysSocket);
+  safeCloseSocket(dgSystemSocket);
+  safeCloseSocket(geminiSocket);
+  safeCloseSocket(geminiSysSocket);
+  cleanupGeminiAudioPipeline('mic');
+  cleanupGeminiAudioPipeline('sys');
+  cleanupSysAnalyser();
   geminiSocket = null;
   geminiSysSocket = null;
-  geminiAudioCtx = null;
-  geminiSysAudioCtx = null;
-  geminiScriptProcessor = null;
-  geminiSysScriptProcessor = null;
   geminiSetupDone = false;
   geminiSysSetupDone = false;
   micStream = null;
   systemStream = null;
   mediaRecorder = null;
   systemMediaRecorder = null;
+  sysMediaRecorder = null;
   dgSocket = null;
   dgSysSocket = null;
   dgSystemSocket = null;
   recognition = null;
   candidateFinalTranscript = '';
   candidateTranscript = '';
-  clearTimeout(silenceTimer);
-  if (window.loudnessInterval) {
-    clearInterval(window.loudnessInterval);
-    window.loudnessInterval = null;
-  }
   window.interviewerSpeaking = false;
   window.lastInterviewerLoudTime = null;
   window.currentInterviewerText = '';
-  try { if (sysAnalyser && sysAnalyser.context) sysAnalyser.context.close(); } catch {}
-  sysAnalyser = null;
-  sysAudioData = null;
   if ($('startInterviewBtn')) {
     $('startInterviewBtn').classList.remove('active');
     $('startInterviewBtn').innerHTML = '⚡ Start Interview';
@@ -4171,21 +4378,25 @@ async function askQuestion(qOverride, imageBase64 = null) {
   const isFollowUpTurn = !!isNextFollowUp;
   const baseIntent = classifyQuestionIntent(question);
   const detectedIntent = isFollowUpTurn ? `Follow-up · ${baseIntent}` : baseIntent;
+  const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
+  const safeCapturedImages = capturedImages.filter(img => typeof img === 'string' && RASTER_DATA_URI_RE.test(img));
+  const questionShotPath = currentScreenshotPath || null;
+  currentScreenshotPath = null;
   ipcRenderer.send('question-asked', {
     question,
     intent: detectedIntent,
     startTime: qStartTime,
-    screenshots: capturedImages
+    screenshots: safeCapturedImages
   });
   if (!sessionStart) { sessionStart = new Date().toISOString(); currentSessionQA = []; }
 
   // Immediately render input question in control panel for instant visible feedback:
   const transcriptEl = $('transcript');
   if (transcriptEl) {
-    const shotStrip = capturedImages.length
-      ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">${capturedImages.map((img, idx) => `<img src="${img}" alt="Screen ${idx + 1}" style="max-width:100%;max-height:140px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:#000;" />`).join('')}</div>`
+    const shotStrip = safeCapturedImages.length
+      ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px;">${safeCapturedImages.map((img, idx) => `<img src="${esc(img)}" alt="Screen ${idx + 1}" style="max-width:100%;max-height:140px;object-fit:contain;border-radius:6px;border:1px solid var(--border);background:#000;" />`).join('')}</div>`
       : '';
-    transcriptEl.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;"><span style="color:var(--text1);font-weight:600;font-size:12px;">🗣️ Input Question:</span><span style="font-size:10px;padding:2px 8px;border-radius:12px;background:rgba(99,102,241,0.15);color:#818cf8;font-weight:600;border:1px solid rgba(99,102,241,0.3);">🎯 ${detectedIntent}</span></div><div style="color:var(--accent);font-size:12px;margin-bottom:8px;line-height:1.4;">${esc(question)}</div>${shotStrip}<div id="ctrlLiveAnswer" style="font-size:11px;color:var(--text3);white-space:pre-wrap;background:rgba(255,255,255,0.03);padding:6px;border-radius:4px;border:1px solid var(--border);">⏳ Connecting to ${effectiveProvider.toUpperCase()} (${cfg.model})…</div>`;
+    transcriptEl.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:3px;"><span style="color:var(--text1);font-weight:600;font-size:12px;">🗣️ Input Question:</span><span style="font-size:10px;padding:2px 8px;border-radius:12px;background:rgba(99,102,241,0.15);color:#818cf8;font-weight:600;border:1px solid rgba(99,102,241,0.3);">🎯 ${esc(detectedIntent)}</span></div><div style="color:var(--accent);font-size:12px;margin-bottom:8px;line-height:1.4;">${esc(question)}</div>${shotStrip}<div id="ctrlLiveAnswer" style="font-size:11px;color:var(--text3);white-space:pre-wrap;background:rgba(255,255,255,0.03);padding:6px;border-radius:4px;border:1px solid var(--border);">⏳ Connecting to ${esc(effectiveProvider.toUpperCase())} (${esc(cfg.model)})…</div>`;
   }
   const manualBox = $('manualOutputContainer');
   const manualLive = $('manualLiveAnswer');
@@ -4195,7 +4406,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     manualBox.style.display = 'block';
     if (manualTitle) manualTitle.textContent = `⚡ AI Answer (${effectiveProvider.toUpperCase()} · ${detectedIntent})`;
     if (manualBadge) manualBadge.textContent = '⏳ Connecting…';
-    manualLive.innerHTML = `<span style="color:var(--text3);">⏳ Connecting to ${effectiveProvider.toUpperCase()} (${cfg.model})…</span>`;
+    manualLive.innerHTML = `<span style="color:var(--text3);">⏳ Connecting to ${esc(effectiveProvider.toUpperCase())} (${esc(cfg.model)})…</span>`;
     try { manualBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
   }
 
@@ -4203,6 +4414,8 @@ async function askQuestion(qOverride, imageBase64 = null) {
     setStatus('⚠ Enter your API key first (or enable Test Mode)');
     ipcRenderer.send('answer-chunk', '⚠ **Missing API Key**\nPlease enter your API key in the control panel to use this model, or turn on Test Mode.');
     ipcRenderer.send('answer-done');
+    clearTimeout(watchdogTimer);
+    if (activeAbortController === currentCtrl) activeAbortController = null;
     isGenerating = false;
     $('askBtn').disabled = false;
     return;
@@ -4220,12 +4433,13 @@ async function askQuestion(qOverride, imageBase64 = null) {
     fullAnswer = MOCK_ANSWERS.default.join('');
     ipcRenderer.send('answer-done');
     const totalSec = ((Date.now() - qStartTime) / 1000).toFixed(1);
-    const qaEntry = { question, answer: fullAnswer, time: new Date().toISOString(), durationSec: parseFloat(totalSec), screenshot: currentScreenshotPath || null };
-    currentScreenshotPath = null;
+    const qaEntry = { question, answer: fullAnswer, time: new Date().toISOString(), durationSec: parseFloat(totalSec), screenshot: questionShotPath };
     currentSessionQA.push(qaEntry);
     autoSaveSession();
     bumpUsage();
     setStatus(`🧪 Mock answer ready in ${totalSec}s — ${currentSessionQA.length} Q&A this session`);
+    clearTimeout(watchdogTimer);
+    if (activeAbortController === currentCtrl) activeAbortController = null;
     isGenerating = false;
     $('askBtn').disabled = false;
     return;
@@ -4359,7 +4573,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
         const urlMatch = question.match(/https?:\/\/[^\s"'<>]+/i);
         if (urlMatch) {
           setStatus('🌐 DeepSeek Fetching webpage content…');
-          const fetchedContent = await fetchDeepseekWeb(urlMatch[0], effectiveKey);
+          const fetchedContent = await fetchDeepseekWeb(urlMatch[0], effectiveKey, currentCtrl.signal);
           if (fetchedContent && historyMessages.length > 0) {
             const lastMsg = historyMessages[historyMessages.length - 1];
             if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
@@ -4368,7 +4582,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
           }
         } else {
           setStatus('🌐 DeepSeek Web Search retrieving live technical docs…');
-          const searchResults = await searchDeepseekWeb(question, effectiveKey, 3);
+          const searchResults = await searchDeepseekWeb(question, effectiveKey, 3, currentCtrl.signal);
           if (searchResults && searchResults.length > 0 && historyMessages.length > 0) {
             const searchContext = searchResults.map((r, i) =>
               `Source ${i + 1}: ${r.title} (${r.url})\nSummary: ${r.summary || r.snippet || ''}`
@@ -4802,7 +5016,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
               cleanAnswerStreamed = currentVisibleAnswer.length;
               ipcRenderer.send('answer-chunk', newDelta);
               const nowTime = Date.now();
-              if (nowTime - lastCtrlLiveUpdate > 75) {
+              if (nowTime - lastCtrlLiveUpdate > 85) {
                 lastCtrlLiveUpdate = nowTime;
                 const liveAns = $('ctrlLiveAnswer');
                 if (liveAns) {
@@ -4812,7 +5026,9 @@ async function askQuestion(qOverride, imageBase64 = null) {
                 const manualBadge = $('manualOutputBadge');
                 if (manualLive) {
                   manualLive.textContent = currentVisibleAnswer;
-                  manualLive.scrollTop = manualLive.scrollHeight;
+                  requestAnimationFrame(() => {
+                    if (manualLive.isConnected) manualLive.scrollTop = manualLive.scrollHeight;
+                  });
                 }
                 if (manualBadge) manualBadge.textContent = '⚡ Streaming…';
               }
@@ -4846,8 +5062,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     clearInterval(controlTimerInterval);
     ipcRenderer.send('answer-done');
     const totalSec = ((Date.now() - qStartTime) / 1000).toFixed(1);
-    const qaEntry = { question, answer: fullAnswer, time: new Date().toISOString(), durationSec: parseFloat(totalSec), screenshot: currentScreenshotPath || null };
-    currentScreenshotPath = null;
+    const qaEntry = { question, answer: fullAnswer, time: new Date().toISOString(), durationSec: parseFloat(totalSec), screenshot: questionShotPath };
     currentSessionQA.push(qaEntry);
     autoSaveSession();
     bumpUsage();
@@ -4875,6 +5090,10 @@ async function askQuestion(qOverride, imageBase64 = null) {
   } catch(err) {
     clearInterval(controlTimerInterval);
     clearTimeout(watchdogTimer);
+    if (activeAbortController && activeAbortController !== currentCtrl) {
+      // Preempted by a newer askQuestion() call — do not overwrite newer UI or flags
+      return;
+    }
     const liveAns = $('ctrlLiveAnswer');
     if (liveAns) {
       liveAns.innerHTML = `<span style="color:var(--danger);font-weight:600;">⚠ Error:</span> ${esc(err.message)}`;
@@ -4910,14 +5129,17 @@ async function askQuestion(qOverride, imageBase64 = null) {
       console.error('API error:', err);
     }
   } finally {
+    clearInterval(controlTimerInterval);
     clearTimeout(watchdogTimer);
-    isGenerating = false;
-    $('askBtn').disabled = false;
-    activeAbortController = null;
-    finalTranscript = '';
-    window.currentInterviewerText = '';
-    geminiSysCommitted = '';
-    geminiSysTurnText = '';
+    if (activeAbortController === currentCtrl || activeAbortController === null) {
+      isGenerating = false;
+      $('askBtn').disabled = false;
+      activeAbortController = null;
+      finalTranscript = '';
+      window.currentInterviewerText = '';
+      geminiSysCommitted = '';
+      geminiSysTurnText = '';
+    }
   }
 }
 
@@ -4963,26 +5185,34 @@ async function loadSessions() {
   if (!sessions.length) { list.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:12px 0;">No sessions yet.</div>'; return; }
   list.innerHTML = sessions.map((s, i) => `
     <div class="session-card" onclick="viewSession(${i})">
-      <div class="sdate">${new Date(s.date).toLocaleString()} · ${s.role || 'General'}</div>
+      <div class="sdate">${esc(new Date(s.date).toLocaleString())} · ${esc(s.role || 'General')}</div>
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <div class="smeta"></div>
-        <div class="scount">${s.qa.length} Q&As · Click to View ↗</div>
+        <div class="scount">${Array.isArray(s.qa) ? s.qa.length : 0} Q&As · Click to View ↗</div>
       </div>
     </div>`).join('');
   window._sessions = sessions;
 }
 
+function closeSessionModal() {
+  const modal = $('sessionViewerModal');
+  if (modal) modal.style.display = 'none';
+  const content = $('sessionViewerContent');
+  if (content) content.innerHTML = '';
+}
 
 function viewSession(i) {
-  const s = window._sessions[i];
+  const s = window._sessions && window._sessions[i];
   if (!s) return;
-  
+
   $('sessionViewerTitle').textContent = s.role || 'General';
-  $('sessionViewerHint').textContent = new Date(s.date).toLocaleString() + ' — ' + s.qa.length + ' interactions';
-  
+  const qaList = Array.isArray(s.qa) ? s.qa : [];
+  $('sessionViewerHint').textContent = new Date(s.date).toLocaleString() + ' — ' + qaList.length + ' interactions';
+
   let html = '';
   let lastItemTime = null;
-  s.qa.forEach(item => {
+  qaList.forEach(item => {
+    if (!item || typeof item !== 'object') return;
     if (item.role === 'candidate') {
       html += `<div style="color:var(--accent); margin-bottom:15px; background:rgba(29, 158, 117, 0.1); padding:10px; border-radius:6px; border-left:3px solid var(--accent);"><b>👤 Candidate:</b><br/>${esc(item.text)}</div>`;
     } else {
@@ -4992,37 +5222,39 @@ function viewSession(i) {
         if (delta > 0 && delta < 180) dur = delta;
       }
       if (item.time) lastItemTime = new Date(item.time).getTime();
-      const timeBadge = dur ? `<span style="font-size:10px; font-family:Consolas,monospace; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.35); padding:1px 6px; border-radius:4px; margin-left:8px;">⏱️ ${dur}s</span>` : '';
+      const timeBadge = dur ? `<span style="font-size:10px; font-family:Consolas,monospace; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.35); padding:1px 6px; border-radius:4px; margin-left:8px;">⏱️ ${esc(dur)}s</span>` : '';
 
       if (item.question) {
         html += `<div style="color:#f59e0b; margin-bottom:5px; background:rgba(245, 158, 11, 0.1); padding:10px; border-radius:6px 6px 0 0; border-left:3px solid #f59e0b; display:flex; justify-content:space-between; align-items:flex-start;"><div><b>🎤 Interviewer:</b><br/>${esc(item.question)}</div>${timeBadge}</div>`;
       }
       if (item.screenshot) {
-        const paths = item.screenshot.split(';').filter(Boolean);
-        html += `<div style="margin:-2px 0 8px 0; background:rgba(16,185,129,0.08); padding:8px 10px; border-radius:4px; font-size:12px; border-left:3px solid #10b981;">
-          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
-            <span style="color:#34d399; font-weight:600;">📸 Captured Screen (${paths.length} Part${paths.length > 1 ? 's' : ''})</span>
-            <div style="display:flex; gap:8px;">
-              ${paths.map((p, pIdx) => `<a href="#" onclick="require('electron').shell.openPath('${p.replace(/\\/g, '/')}'); return false;" style="color:#60a5fa; text-decoration:underline; font-size:11px;">Open Part ${pIdx + 1} ↗</a>`).join(' ')}
+        const paths = String(item.screenshot).split(';').filter(p => /\.(?:jpe?g|png|webp)$/i.test(p.trim()));
+        if (paths.length > 0) {
+          html += `<div style="margin:-2px 0 8px 0; background:rgba(16,185,129,0.08); padding:8px 10px; border-radius:4px; font-size:12px; border-left:3px solid #10b981;">
+            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+              <span style="color:#34d399; font-weight:600;">📸 Captured Screen (${paths.length} Part${paths.length > 1 ? 's' : ''})</span>
+              <div style="display:flex; gap:8px;">
+                ${paths.map((p, pIdx) => `<a href="#" data-shot-path="${esc(p)}" onclick="ipcRenderer.send('open-screenshot-file', this.dataset.shotPath); return false;" style="color:#60a5fa; text-decoration:underline; font-size:11px;">Open Part ${pIdx + 1} ↗</a>`).join(' ')}
+              </div>
             </div>
-          </div>
-          <div style="display:flex; flex-direction:column; gap:8px;">
-            ${paths.map((p, pIdx) => {
-              const fileUrl = encodeURI('file:///' + p.replace(/\\/g, '/').replace(/^\/+/, ''));
-              return `<img src="${fileUrl}" alt="Screenshot Part ${pIdx + 1}" title="Click to expand/collapse" onclick="this.style.maxHeight = this.style.maxHeight === 'none' ? '260px' : 'none';" style="width:100%; max-height:260px; object-fit:contain; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background:#000; cursor:pointer;" />`;
-            }).join('')}
-          </div>
-        </div>`;
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              ${paths.map((p, pIdx) => {
+                const fileUrl = encodeURI('file:///' + p.replace(/\\/g, '/').replace(/^\/+/, ''));
+                return `<img loading="lazy" src="${esc(fileUrl)}" alt="Screenshot Part ${pIdx + 1}" title="Click to expand/collapse" onclick="this.style.maxHeight = this.style.maxHeight === 'none' ? '260px' : 'none';" style="width:100%; max-height:260px; object-fit:contain; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background:#000; cursor:pointer;" />`;
+              }).join('')}
+            </div>
+          </div>`;
+        }
       }
       if (item.answer) {
         html += `<div style="color:#60a5fa; margin-bottom:20px; background:rgba(96, 165, 250, 0.1); padding:10px; border-radius:0 0 6px 6px; border-left:3px solid #60a5fa;"><b>🤖 AI Answer:</b><br/>${esc(item.answer)}</div>`;
       }
     }
   });
-  
+
   $('sessionViewerContent').innerHTML = html;
   $('sessionViewerModal').style.display = 'flex';
-  
+
   $('downloadSessionBtn').onclick = () => {
     exportSession(i);
   };
@@ -5129,11 +5361,20 @@ ipcRenderer.on('opacity-changed', (_, pct) => {
 });
 
 function setStatus(msg) { $('statusMsg').textContent = msg; }
-function esc(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function esc(s) {
+  if (s == null) return '';
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
 
-function renderMarkdownTable(rows) {
+function renderMarkdownTable(rows, alreadyEscaped = false) {
   if (!rows || rows.length === 0) return '';
   const isDelimiter = (str) => /^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(str.trim());
+  const fmt = (c) => alreadyEscaped ? c.trim() : esc(c.trim());
 
   let headerCells = [];
   let alignments = [];
@@ -5151,7 +5392,7 @@ function renderMarkdownTable(rows) {
   }
 
   const rawHeaders = rows[0].trim().replace(/^\|/, '').replace(/\|$/, '').split('|');
-  headerCells = rawHeaders.map(c => c.trim());
+  headerCells = rawHeaders.map(fmt);
 
   let html = '<div class="md-table-wrap"><table class="md-table"><thead><tr>';
   headerCells.forEach((cell, idx) => {
@@ -5168,7 +5409,7 @@ function renderMarkdownTable(rows) {
     html += '<tr>';
     rawCells.forEach((cell, idx) => {
       const align = alignments[idx] ? ` style="text-align:${alignments[idx]}"` : '';
-      html += `<td${align}>${cell.trim()}</td>`;
+      html += `<td${align}>${fmt(cell)}</td>`;
     });
     html += '</tr>';
   }
@@ -5177,16 +5418,18 @@ function renderMarkdownTable(rows) {
 }
 
 function renderControlMarkdown(md) {
+  if (md == null) return '';
+  if (typeof md !== 'string') md = String(md);
   if (!md) return '';
+
+  const cbPrefix = '__CTRL_CB_' + Math.random().toString(36).slice(2, 8) + '_';
+  const cbSuffix = '__';
   const codeBlocks = [];
   let processed = md.replace(/```([\s\S]*?)```/g, (match, code) => {
-    codeBlocks.push('<pre style="background:rgba(0,0,0,0.4);padding:6px;border-radius:4px;overflow-x:auto;"><code>' + esc(code) + '</code></pre>');
-    return '%%CODEBLOCK' + (codeBlocks.length - 1) + '%%';
+    codeBlocks.push('<pre style="background:rgba(0,0,0,0.4);padding:6px;border-radius:4px;overflow-x:auto;"><code>' + esc(String(code || '').replace(/^\r?\n+|\r?\n+$/g, '')) + '</code></pre>');
+    return cbPrefix + (codeBlocks.length - 1) + cbSuffix;
   });
   processed = esc(processed);
-  codeBlocks.forEach((block, i) => {
-    processed = processed.replace('%%CODEBLOCK' + i + '%%', block);
-  });
 
   const lines = processed.split('\n');
   let html = '';
@@ -5195,7 +5438,7 @@ function renderControlMarkdown(md) {
 
   function flushTable() {
     if (tableBuffer.length > 0) {
-      html += renderMarkdownTable(tableBuffer);
+      html += renderMarkdownTable(tableBuffer, true);
       tableBuffer = [];
     }
   }
@@ -5226,7 +5469,7 @@ function renderControlMarkdown(md) {
     } else if (/^[-*•]\s/.test(trimmed)) {
       if (!inList) { html += '<ul style="margin:3px 0;padding-left:16px;">'; inList = true; }
       html += '<li style="margin:2px 0;">' + trimmed.replace(/^[-*•]\s+/, '') + '</li>';
-    } else if (trimmed.startsWith('<pre')) {
+    } else if (trimmed.startsWith(cbPrefix)) {
       if (inList) { html += '</ul>'; inList = false; }
       html += line;
     } else if (trimmed === '') {
@@ -5239,14 +5482,20 @@ function renderControlMarkdown(md) {
   }
   flushTable();
   if (inList) html += '</ul>';
+  codeBlocks.forEach((block, i) => {
+    html = html.replace(cbPrefix + i + cbSuffix, () => block);
+  });
   return html;
 }
+
+const debugLogRing = [];
 function logDebug(msg) {
   console.log(msg);
   const dbg = document.getElementById('massiveDebug');
   if (dbg) {
-    dbg.innerText = msg + '\n' + dbg.innerText;
-    if (dbg.innerText.length > 2000) dbg.innerText = dbg.innerText.substring(0, 2000);
+    debugLogRing.unshift(String(msg || ''));
+    if (debugLogRing.length > 30) debugLogRing.length = 30;
+    dbg.textContent = debugLogRing.join('\n').slice(0, 2000);
   }
 }
 
@@ -5283,18 +5532,28 @@ ipcRenderer.on('toggle-mic-remote', async () => {
   ipcRenderer.send('mic-state-changed', isListening);
 });
 
+let powerResumeTimer = null;
 ipcRenderer.on('system-power-suspend', () => {
   console.log('[PowerLifecycle] System entering standby/sleep');
   window.isSystemSuspended = true;
+  clearOnlineHooks();
+  if (powerResumeTimer) { clearTimeout(powerResumeTimer); powerResumeTimer = null; }
   if (dgHeartbeatTimer) { clearInterval(dgHeartbeatTimer); dgHeartbeatTimer = null; }
   if (micReconnectTimer) { clearTimeout(micReconnectTimer); micReconnectTimer = null; }
   if (sysReconnectTimer) { clearTimeout(sysReconnectTimer); sysReconnectTimer = null; }
   if (selfHealTimer) { clearTimeout(selfHealTimer); selfHealTimer = null; }
+  if (whisperChunkTimer) { clearTimeout(whisperChunkTimer); whisperChunkTimer = null; }
+  if (mockLoopTimer) { clearTimeout(mockLoopTimer); mockLoopTimer = null; }
   cancelPendingTimers();
-  try { if (dgSocket && dgSocket.readyState === WebSocket.OPEN) dgSocket.close(1000, 'system-sleep'); } catch (_) {}
-  try { if (dgSysSocket && dgSysSocket.readyState === WebSocket.OPEN) dgSysSocket.close(1000, 'system-sleep'); } catch (_) {}
-  try { if (geminiSocket && geminiSocket.readyState === WebSocket.OPEN) geminiSocket.close(1000, 'system-sleep'); } catch (_) {}
-  try { if (geminiSysSocket && geminiSysSocket.readyState === WebSocket.OPEN) geminiSysSocket.close(1000, 'system-sleep'); } catch (_) {}
+  try { if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop(); } catch (_) {}
+  try { if (sysMediaRecorder && sysMediaRecorder.state === 'recording') sysMediaRecorder.stop(); } catch (_) {}
+  try { if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'running') sysAnalyser.context.suspend().catch(() => {}); } catch (_) {}
+  try { if (geminiAudioCtx && geminiAudioCtx.state === 'running') geminiAudioCtx.suspend().catch(() => {}); } catch (_) {}
+  try { if (geminiSysAudioCtx && geminiSysAudioCtx.state === 'running') geminiSysAudioCtx.suspend().catch(() => {}); } catch (_) {}
+  safeCloseSocket(dgSocket);
+  safeCloseSocket(dgSysSocket);
+  safeCloseSocket(geminiSocket);
+  safeCloseSocket(geminiSysSocket);
 });
 
 ipcRenderer.on('system-power-resume', () => {
@@ -5303,7 +5562,9 @@ ipcRenderer.on('system-power-resume', () => {
   if (!isListening) return;
 
   setStatus('⚡ System resumed — reconnecting audio devices…');
-  setTimeout(async () => {
+  if (powerResumeTimer) clearTimeout(powerResumeTimer);
+  powerResumeTimer = setTimeout(async () => {
+    powerResumeTimer = null;
     if (!isListening || window.isSystemSuspended) return;
     try {
       if (sysAnalyser && sysAnalyser.context && sysAnalyser.context.state === 'suspended') {
@@ -5402,7 +5663,25 @@ ipcRenderer.on('process-multi-screenshot', (_, parts) => {
 });
 
 // ── 🌐 DEEPSEEK TOOLS API: SEARCH & FETCH ENGINE ──
-async function searchDeepseekWeb(query, apiKey, count = 3) {
+function createLinkedAbort(parentSignal, timeoutMs = 10000) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, timeoutMs);
+  const onAbort = () => { try { ctrl.abort(); } catch (_) {} };
+  if (parentSignal) {
+    if (parentSignal.aborted) onAbort();
+    else parentSignal.addEventListener('abort', onAbort, { once: true });
+  }
+  return {
+    signal: ctrl.signal,
+    cleanup() {
+      clearTimeout(timer);
+      if (parentSignal) parentSignal.removeEventListener('abort', onAbort);
+    }
+  };
+}
+
+async function searchDeepseekWeb(query, apiKey, count = 3, parentSignal = null) {
+  const link = createLinkedAbort(parentSignal, 10000);
   try {
     const res = await fetch('https://api.deepseek.com/v1/tools/search', {
       method: 'POST',
@@ -5410,6 +5689,7 @@ async function searchDeepseekWeb(query, apiKey, count = 3) {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + apiKey
       },
+      signal: link.signal,
       body: JSON.stringify({ query: query.slice(0, 128), count, need_content: false })
     });
     if (!res.ok) {
@@ -5421,10 +5701,13 @@ async function searchDeepseekWeb(query, apiKey, count = 3) {
   } catch (e) {
     console.warn('[DeepSeek Search Exception]:', e.message);
     return null;
+  } finally {
+    link.cleanup();
   }
 }
 
-async function fetchDeepseekWeb(url, apiKey) {
+async function fetchDeepseekWeb(url, apiKey, parentSignal = null) {
+  const link = createLinkedAbort(parentSignal, 10000);
   try {
     const res = await fetch('https://api.deepseek.com/v1/tools/fetch', {
       method: 'POST',
@@ -5432,6 +5715,7 @@ async function fetchDeepseekWeb(url, apiKey) {
         'Content-Type': 'application/json',
         'Authorization': 'Bearer ' + apiKey
       },
+      signal: link.signal,
       body: JSON.stringify({ url })
     });
     if (!res.ok) {
@@ -5443,6 +5727,8 @@ async function fetchDeepseekWeb(url, apiKey) {
   } catch (e) {
     console.warn('[DeepSeek Fetch Exception]:', e.message);
     return null;
+  } finally {
+    link.cleanup();
   }
 }
 
@@ -5505,7 +5791,21 @@ async function executeDeepseekToolTest() {
       }
     } else {
       let targetUrl = input;
-      if (!targetUrl.startsWith('http')) targetUrl = 'https://' + targetUrl;
+      if (!/^https?:\/\//i.test(targetUrl)) targetUrl = 'https://' + targetUrl;
+      let parsedUrl;
+      try {
+        parsedUrl = new URL(targetUrl);
+      } catch {
+        out.textContent = '❌ Invalid URL format.';
+        pinBtn.style.display = 'none';
+        return;
+      }
+      if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+        out.textContent = '❌ Only http:// or https:// URLs are allowed.';
+        pinBtn.style.display = 'none';
+        return;
+      }
+      targetUrl = parsedUrl.toString();
       const content = await fetchDeepseekWeb(targetUrl, key);
       if (!content) {
         out.textContent = '❌ Failed to fetch webpage content or page returned empty.';
@@ -5655,7 +5955,7 @@ function copyMobileQrUrl() {
     </div>
     <div class="prompt-actions">
       <button class="btn-secondary" onclick="ipcRenderer.send('open-screenshots-folder')">📁 Open Screenshots Folder</button>
-      <button class="btn-secondary" onclick="document.getElementById('sessionViewerModal').style.display='none'">Close</button>
+      <button class="btn-secondary" onclick="closeSessionModal()">Close</button>
       <button class="btn-primary" id="downloadSessionBtn">⬇ Download PDF</button>
     </div>
   </div>

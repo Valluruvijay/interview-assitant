@@ -33,7 +33,7 @@ const { app, BrowserWindow, ipcMain, globalShortcut, screen, shell, dialog, sess
 const path = require('path');
 const fs = require('fs');
 const { createMobileMirror } = require('./mobileServer');
-const { buildSessionReportText, buildSessionReportHtml } = require('./sessionExport');
+const { buildSessionReportText, buildSessionReportHtmlAsync } = require('./sessionExport');
 
 let appSuspensionBlockerId = null;
 
@@ -57,6 +57,14 @@ let overlayVisible = true;
 let antiTabSwitchShield = true; // Solution C: Strict non-activating overlay
 let mobileMirror = null;
 
+const ALLOWED_MEDIA_PERMISSIONS = new Set([
+  'media', 'audioCapture', 'videoCapture', 'display-capture',
+  'clipboard-read', 'clipboard-sanitized-write', 'notifications',
+  'fullscreen', 'mediaKeySystem'
+]);
+const MAX_REF_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_SAVED_SESSIONS = 40;
+
 const appDataDir = app.getPath('appData');
 const userDataPath = path.join(appDataDir, 'interviewai-pro');
 try {
@@ -64,11 +72,118 @@ try {
   app.setPath('userData', userDataPath);
 } catch (_) {}
 
+const settingsFile = path.join(userDataPath, 'settings.json');
+const sessionsFile = path.join(userDataPath, 'sessions.json');
+
+let settingsCache = null;
+let settingsDirty = false;
+let settingsFlushTimer = null;
+let settingsWriteChain = Promise.resolve();
+
+let sessionsCache = null;
+let sessionsDirty = false;
+let sessionsFlushTimer = null;
+let sessionsWriteChain = Promise.resolve();
+
+async function writeFileAtomic(targetPath, content) {
+  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  await fs.promises.writeFile(tmpPath, content, 'utf8');
+  await fs.promises.rename(tmpPath, targetPath);
+}
+
+function writeFileAtomicSync(targetPath, content) {
+  const tmpPath = `${targetPath}.${process.pid}.tmp`;
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  fs.renameSync(tmpPath, targetPath);
+}
+
+function loadSettings() {
+  if (settingsCache === null) {
+    try { settingsCache = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) || {}; } catch { settingsCache = {}; }
+  }
+  return { ...settingsCache };
+}
+
+function saveSettings(data) {
+  if (!data || typeof data !== 'object') return;
+  settingsCache = { ...data };
+  settingsDirty = true;
+  if (settingsFlushTimer) clearTimeout(settingsFlushTimer);
+  settingsFlushTimer = setTimeout(() => {
+    settingsFlushTimer = null;
+    if (!settingsDirty) return;
+    settingsDirty = false;
+    const payload = JSON.stringify(settingsCache, null, 2);
+    settingsWriteChain = settingsWriteChain
+      .then(() => writeFileAtomic(settingsFile, payload))
+      .catch(() => {});
+  }, 200);
+}
+
+function loadSessions() {
+  if (sessionsCache === null) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(sessionsFile, 'utf8'));
+      sessionsCache = Array.isArray(parsed) ? parsed : [];
+    } catch {
+      sessionsCache = [];
+    }
+  }
+  return sessionsCache.slice();
+}
+
+function saveSessions(data) {
+  sessionsCache = Array.isArray(data) ? data.slice(0, MAX_SAVED_SESSIONS) : [];
+  sessionsDirty = true;
+  if (sessionsFlushTimer) clearTimeout(sessionsFlushTimer);
+  sessionsFlushTimer = setTimeout(() => {
+    sessionsFlushTimer = null;
+    if (!sessionsDirty) return;
+    sessionsDirty = false;
+    const payload = JSON.stringify(sessionsCache, null, 2);
+    sessionsWriteChain = sessionsWriteChain
+      .then(() => writeFileAtomic(sessionsFile, payload))
+      .catch(() => {});
+  }, 250);
+}
+
+function flushDirtyDataSync() {
+  if (settingsFlushTimer) { clearTimeout(settingsFlushTimer); settingsFlushTimer = null; }
+  if (sessionsFlushTimer) { clearTimeout(sessionsFlushTimer); sessionsFlushTimer = null; }
+  if (settingsDirty && settingsCache) {
+    settingsDirty = false;
+    try { writeFileAtomicSync(settingsFile, JSON.stringify(settingsCache, null, 2)); } catch {}
+  }
+  if (sessionsDirty && sessionsCache) {
+    sessionsDirty = false;
+    try { writeFileAtomicSync(sessionsFile, JSON.stringify(sessionsCache, null, 2)); } catch {}
+  }
+}
+
+function hardenWindowNavigation(win) {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, targetUrl) => {
+    if (!String(targetUrl || '').startsWith('file://')) {
+      e.preventDefault();
+    }
+  });
+}
+
+function configureSessionPermissions(sess) {
+  if (!sess) return;
+  sess.setPermissionRequestHandler((wc, permission, callback) => {
+    callback(ALLOWED_MEDIA_PERMISSIONS.has(permission));
+  });
+  sess.setPermissionCheckHandler((wc, permission) => ALLOWED_MEDIA_PERMISSIONS.has(permission));
+}
+
 process.on('exit', (code) => {
   console.log('[PROCESS EXIT EVENT] Process exiting with code:', code);
 });
 app.on('before-quit', () => {
   console.log('[APP BEFORE-QUIT EVENT]');
+  flushDirtyDataSync();
 });
 app.on('will-quit', () => {
   console.log('[APP WILL-QUIT EVENT]');
@@ -76,25 +191,10 @@ app.on('will-quit', () => {
 app.on('quit', (event, exitCode) => {
   console.log('[APP QUIT EVENT] Exit code:', exitCode);
 });
-const settingsFile = path.join(userDataPath, 'settings.json');
-const sessionsFile = path.join(userDataPath, 'sessions.json');
 
 const SUPPORTED_REFERENCE_EXTENSIONS = new Set([
   '.pdf', '.doc', '.docx', '.txt', '.md', '.markdown', '.csv', '.png', '.jpg', '.jpeg'
 ]);
-
-function loadSettings() {
-  try { return JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { return {}; }
-}
-function saveSettings(data) {
-  try { fs.writeFileSync(settingsFile, JSON.stringify(data, null, 2)); } catch {}
-}
-function loadSessions() {
-  try { return JSON.parse(fs.readFileSync(sessionsFile, 'utf8')); } catch { return []; }
-}
-function saveSessions(data) {
-  try { fs.writeFileSync(sessionsFile, JSON.stringify(data, null, 2)); } catch {}
-}
 
 function stripXml(value) {
   return String(value)
@@ -197,7 +297,7 @@ function extractDocxText(filePath) {
 
 async function extractReferenceFile(filePath) {
   const ext = path.extname(filePath).toLowerCase();
-  const stat = fs.statSync(filePath);
+  const stat = await fs.promises.stat(filePath);
   const base = {
     name: path.basename(filePath),
     path: filePath,
@@ -207,12 +307,16 @@ async function extractReferenceFile(filePath) {
     warning: ''
   };
 
+  if (stat.size > MAX_REF_FILE_BYTES) {
+    return { ...base, warning: 'File exceeds 50 MB limit and was skipped to protect memory.' };
+  }
+
   if (!SUPPORTED_REFERENCE_EXTENSIONS.has(ext)) {
     return { ...base, warning: 'Unsupported file type skipped.' };
   }
 
   if (['.txt', '.md', '.markdown', '.csv'].includes(ext)) {
-    return { ...base, text: fs.readFileSync(filePath, 'utf8') };
+    return { ...base, text: await fs.promises.readFile(filePath, 'utf8') };
   }
 
   if (ext === '.docx') {
@@ -225,7 +329,7 @@ async function extractReferenceFile(filePath) {
   }
 
   if (ext === '.pdf') {
-    const text = await extractPdfText(fs.readFileSync(filePath));
+    const text = await extractPdfText(await fs.promises.readFile(filePath));
     return { ...base, text, warning: text ? '' : 'PDF text extraction found no selectable text.' };
   }
 
@@ -287,6 +391,7 @@ function createOverlay() {
   });
 
   applyContentProtection(overlayWin);
+  hardenWindowNavigation(overlayWin);
   overlayWin.setTitle('');
   overlayWin.setAlwaysOnTop(true, 'screen-saver', 1);
   currentOpacity = settings.opacity || 0.92;
@@ -304,14 +409,19 @@ function createOverlay() {
     if (level >= 2) console.log('[Overlay Console Error]:', message);
   });
 
-  overlayWin.on('moved', () => {
-    const [x, y] = overlayWin.getPosition();
-    saveSettings({ ...loadSettings(), overlayX: x, overlayY: y });
-  });
-  overlayWin.on('resized', () => {
-    const [w, h] = overlayWin.getSize();
-    saveSettings({ ...loadSettings(), overlayWidth: w, overlayHeight: h });
-  });
+  let boundsSaveTimer = null;
+  const persistOverlayBounds = () => {
+    if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
+    boundsSaveTimer = setTimeout(() => {
+      boundsSaveTimer = null;
+      if (!overlayWin || overlayWin.isDestroyed()) return;
+      const [x, y] = overlayWin.getPosition();
+      const [w, h] = overlayWin.getSize();
+      saveSettings({ ...loadSettings(), overlayX: x, overlayY: y, overlayWidth: w, overlayHeight: h });
+    }, 200);
+  };
+  overlayWin.on('moved', persistOverlayBounds);
+  overlayWin.on('resized', persistOverlayBounds);
 
   // Release the temporary focus we took for typing as soon as focus leaves.
   overlayWin.on('blur', () => {
@@ -332,6 +442,7 @@ function createOverlay() {
   });
 
   overlayWin.on('closed', () => {
+    if (boundsSaveTimer) { clearTimeout(boundsSaveTimer); boundsSaveTimer = null; }
     overlayWin = null;
   });
 }
@@ -431,13 +542,11 @@ function createControl() {
   });
 
   applyContentProtection(controlWin);
+  hardenWindowNavigation(controlWin);
   controlWin.setTitle('');
 
-  // Grant ALL permissions automatically — mic, camera, notifications, etc.
-  controlWin.webContents.session.setPermissionRequestHandler((wc, permission, callback) => {
-    callback(true);
-  });
-  controlWin.webContents.session.setPermissionCheckHandler(() => true);
+  // Grant only required permissions locally (microphone, screen loopback, clipboard, notifications)
+  configureSessionPermissions(controlWin.webContents.session);
 
   controlWin.loadFile(path.join(__dirname, 'control.html'));
 
@@ -456,7 +565,9 @@ function createControl() {
     console.warn('[ControlWin] Window unresponsive.');
   });
 
+  let readyShowFallbackTimer = null;
   controlWin.once('ready-to-show', () => {
+    if (readyShowFallbackTimer) { clearTimeout(readyShowFallbackTimer); readyShowFallbackTimer = null; }
     if (!controlWin || controlWin.isDestroyed()) return;
     applyContentProtection(controlWin);
     controlWin.show();
@@ -465,7 +576,8 @@ function createControl() {
   });
 
   // Guarantee window is always shown even if ready-to-show event is delayed
-  setTimeout(() => {
+  readyShowFallbackTimer = setTimeout(() => {
+    readyShowFallbackTimer = null;
     if (controlWin && !controlWin.isDestroyed() && !controlWin.isVisible()) {
       applyContentProtection(controlWin);
       controlWin.show();
@@ -476,7 +588,9 @@ function createControl() {
 
   controlWin.on('closed', () => {
     console.log('[MAIN] controlWin was closed by user or system');
+    if (readyShowFallbackTimer) { clearTimeout(readyShowFallbackTimer); readyShowFallbackTimer = null; }
     controlWin = null;
+    flushDirtyDataSync();
     if (overlayWin && !overlayWin.isDestroyed()) {
       try { overlayWin.destroy(); } catch (_) {}
     }
@@ -503,11 +617,7 @@ if (!isPrimaryInstance) {
   });
 
   app.whenReady().then(() => {
-    // Grant permissions at default session level too
-    session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
-      callback(true);
-    });
-    session.defaultSession.setPermissionCheckHandler(() => true);
+    configureSessionPermissions(session.defaultSession);
 
     createOverlay();
     createControl();
@@ -797,7 +907,12 @@ ipcMain.on('exit-stealth-mode', () => {
 });
 
 app.on('will-quit', () => {
+  flushDirtyDataSync();
   globalShortcut.unregisterAll();
+  if (appSuspensionBlockerId !== null && powerSaveBlocker && powerSaveBlocker.isStarted(appSuspensionBlockerId)) {
+    try { powerSaveBlocker.stop(appSuspensionBlockerId); } catch (_) {}
+    appSuspensionBlockerId = null;
+  }
   mobileMirror?.stop().catch(() => {});
 });
 app.on('window-all-closed', () => app.quit());
@@ -979,12 +1094,12 @@ ipcMain.on('capture-screen', async (_, options = {}) => {
       const jpegBuffer = sources[0].thumbnail.toJPEG(75);
       const base64 = 'data:image/jpeg;base64,' + jpegBuffer.toString('base64');
       
-      // Auto-save screenshot to disk
+      // Auto-save screenshot to disk asynchronously so event loop stays responsive
       const screenshotsDir = path.join(userDataPath, 'screenshots');
-      if (!fs.existsSync(screenshotsDir)) fs.mkdirSync(screenshotsDir, { recursive: true });
+      await fs.promises.mkdir(screenshotsDir, { recursive: true });
       const filename = `screenshot_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
       const filePath = path.join(screenshotsDir, filename);
-      fs.writeFileSync(filePath, jpegBuffer);
+      await fs.promises.writeFile(filePath, jpegBuffer);
       console.log('[Screen Capture] Saved screenshot to:', filePath, 'Size:', Math.round(base64.length / 1024), 'KB');
 
       if (options && options.isMultiPart) {
@@ -1007,19 +1122,44 @@ ipcMain.on('process-multi-screenshot', (_, parts) => {
 
 ipcMain.on('open-screenshots-folder', () => {
   const screenshotsDir = path.join(userDataPath, 'screenshots');
-  if (!fs.existsSync(screenshotsDir)) fs.mkdirSync(screenshotsDir, { recursive: true });
-  shell.openPath(screenshotsDir);
+  fs.promises.mkdir(screenshotsDir, { recursive: true })
+    .then(() => shell.openPath(screenshotsDir))
+    .catch(() => {});
+});
+
+ipcMain.on('open-screenshot-file', (_, targetPath) => {
+  if (typeof targetPath !== 'string' || !targetPath) return;
+  const screenshotsDir = path.resolve(path.join(userDataPath, 'screenshots'));
+  const resolved = path.resolve(targetPath);
+  const ext = path.extname(resolved).toLowerCase();
+  if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return;
+  if (!resolved.startsWith(screenshotsDir + path.sep)) return;
+  shell.openPath(resolved);
 });
 
 ipcMain.on('save-session', (_, sessionData) => {
-  if (!sessionData) return;
+  if (!sessionData || typeof sessionData !== 'object') return;
   const sessions = loadSessions();
-  const existingIdx = sessionData.id ? sessions.findIndex(s => s.id === sessionData.id) : -1;
+  const safeQa = Array.isArray(sessionData.qa)
+    ? sessionData.qa.slice(-300).map(item => {
+        if (!item || typeof item !== 'object') return item;
+        if (item.role === 'candidate') {
+          return { ...item, text: String(item.text || '').slice(0, 8000) };
+        }
+        return {
+          ...item,
+          question: String(item.question || '').slice(0, 12000),
+          answer: String(item.answer || '').slice(0, 30000)
+        };
+      })
+    : [];
+  const normalized = { ...sessionData, qa: safeQa };
+  const existingIdx = normalized.id ? sessions.findIndex(s => s.id === normalized.id) : -1;
   if (existingIdx >= 0) {
-    sessions[existingIdx] = { ...sessions[existingIdx], ...sessionData };
+    sessions[existingIdx] = { ...sessions[existingIdx], ...normalized };
   } else {
-    sessions.unshift({ ...sessionData, id: sessionData.id || Date.now(), date: sessionData.date || new Date().toISOString() });
-    if (sessions.length > 50) sessions.pop();
+    sessions.unshift({ ...normalized, id: normalized.id || Date.now(), date: normalized.date || new Date().toISOString() });
+    if (sessions.length > MAX_SAVED_SESSIONS) sessions.length = MAX_SAVED_SESSIONS;
   }
   saveSessions(sessions);
 });
@@ -1036,17 +1176,20 @@ ipcMain.handle('get-env-config', () => {
     savedApiKeys: settings.apiKeys || {}
   };
 });
-ipcMain.handle('save-api-key', (_, { provider, key }) => {
+ipcMain.handle('save-api-key', (_, payload) => {
+  if (!payload || typeof payload.provider !== 'string' || !payload.provider) return false;
   const settings = loadSettings();
   if (!settings.apiKeys) settings.apiKeys = {};
-  settings.apiKeys[provider] = key;
+  settings.apiKeys[payload.provider] = typeof payload.key === 'string' ? payload.key : '';
   saveSettings(settings);
   return true;
 });
 ipcMain.handle('parse-pdf-path', async (_, filePath) => {
   try {
-    if (!fs.existsSync(filePath)) return '';
-    const buffer = fs.readFileSync(filePath);
+    if (typeof filePath !== 'string' || !filePath) return '';
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile() || stat.size > MAX_REF_FILE_BYTES) return '';
+    const buffer = await fs.promises.readFile(filePath);
     return await extractPdfText(buffer);
   } catch (err) {
     console.error('parse-pdf-path error:', err);
@@ -1056,6 +1199,7 @@ ipcMain.handle('parse-pdf-path', async (_, filePath) => {
 
 ipcMain.handle('parse-pdf-base64', async (_, base64Str) => {
   try {
+    if (typeof base64Str !== 'string' || base64Str.length > MAX_REF_FILE_BYTES * 1.4) return '';
     const buffer = Buffer.from(base64Str, 'base64');
     return await extractPdfText(buffer);
   } catch (err) {
@@ -1066,8 +1210,10 @@ ipcMain.handle('parse-pdf-base64', async (_, base64Str) => {
 
 ipcMain.handle('parse-docx-path', async (_, filePath) => {
   try {
-    if (!fs.existsSync(filePath)) return '';
-    const buffer = fs.readFileSync(filePath);
+    if (typeof filePath !== 'string' || !filePath) return '';
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile() || stat.size > MAX_REF_FILE_BYTES) return '';
+    const buffer = await fs.promises.readFile(filePath);
     return await extractDocxBuffer(buffer);
   } catch (err) {
     console.error('parse-docx-path error:', err);
@@ -1077,6 +1223,7 @@ ipcMain.handle('parse-docx-path', async (_, filePath) => {
 
 ipcMain.handle('parse-docx-base64', async (_, base64Str) => {
   try {
+    if (typeof base64Str !== 'string' || base64Str.length > MAX_REF_FILE_BYTES * 1.4) return '';
     const buffer = Buffer.from(base64Str, 'base64');
     return await extractDocxBuffer(buffer);
   } catch (err) {
@@ -1086,7 +1233,7 @@ ipcMain.handle('parse-docx-base64', async (_, base64Str) => {
 });
 
 ipcMain.handle('extract-reference-files', async (_, filePaths) => {
-  const safePaths = Array.isArray(filePaths) ? filePaths.filter(Boolean) : [];
+  const safePaths = Array.isArray(filePaths) ? filePaths.filter(p => typeof p === 'string' && p).slice(0, 20) : [];
   const results = [];
   for (const filePath of safePaths) {
     try {
@@ -1125,15 +1272,17 @@ ipcMain.handle('export-session-pdf', async (_, session) => {
   if (canceled || !filePath) return { saved: false, canceled: true };
 
   if (path.extname(filePath).toLowerCase() === '.txt') {
-    fs.writeFileSync(filePath, buildSessionReportText(session), 'utf8');
+    await fs.promises.writeFile(filePath, buildSessionReportText(session), 'utf8');
     shell.openPath(filePath);
     return { saved: true, filePath, format: 'txt' };
   }
 
   let pdfWin = null;
+  let exportTimer = null;
   const tmpHtmlPath = path.join(os.tmpdir(), `interviewai-session-${Date.now()}.html`);
   try {
-    fs.writeFileSync(tmpHtmlPath, buildSessionReportHtml(session), 'utf8');
+    const htmlContent = await buildSessionReportHtmlAsync(session);
+    await fs.promises.writeFile(tmpHtmlPath, htmlContent, 'utf8');
     pdfWin = new BrowserWindow({
       show: false,
       skipTaskbar: true,
@@ -1144,25 +1293,39 @@ ipcMain.handle('export-session-pdf', async (_, session) => {
         contextIsolation: true
       }
     });
-    await pdfWin.loadFile(tmpHtmlPath);
-    await pdfWin.webContents.executeJavaScript(
-      'document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true'
-    ).catch(() => true);
-    const pdfBuffer = await pdfWin.webContents.printToPDF({
-      printBackground: true,
-      pageSize: 'A4'
+    hardenWindowNavigation(pdfWin);
+
+    const exportPromise = (async () => {
+      await pdfWin.loadFile(tmpHtmlPath);
+      await pdfWin.webContents.executeJavaScript(
+        'document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true'
+      ).catch(() => true);
+      return await pdfWin.webContents.printToPDF({
+        printBackground: true,
+        pageSize: 'A4'
+      });
+    })();
+
+    const timeoutPromise = new Promise((_, reject) => {
+      exportTimer = setTimeout(() => reject(new Error('PDF rendering timed out after 25s')), 25000);
     });
-    fs.writeFileSync(filePath, pdfBuffer);
+
+    const pdfBuffer = await Promise.race([exportPromise, timeoutPromise]);
+    clearTimeout(exportTimer);
+    exportTimer = null;
+
+    await fs.promises.writeFile(filePath, pdfBuffer);
     shell.openPath(filePath);
     return { saved: true, filePath, format: 'pdf' };
   } catch (err) {
     console.error('[PDF Export Error]:', err);
     return { saved: false, error: err.message || 'Failed to generate PDF.' };
   } finally {
+    if (exportTimer) clearTimeout(exportTimer);
     if (pdfWin && !pdfWin.isDestroyed()) {
       try { pdfWin.destroy(); } catch (_) {}
     }
-    try { fs.unlinkSync(tmpHtmlPath); } catch (_) {}
+    try { await fs.promises.unlink(tmpHtmlPath); } catch (_) {}
   }
 });
 
@@ -1173,6 +1336,11 @@ ipcMain.on('minimize-control', () => {
 });
 ipcMain.on('close-app', () => {
   console.log('[MAIN] close-app IPC was invoked');
+  flushDirtyDataSync();
+  if (appSuspensionBlockerId !== null && powerSaveBlocker && powerSaveBlocker.isStarted(appSuspensionBlockerId)) {
+    try { powerSaveBlocker.stop(appSuspensionBlockerId); } catch (_) {}
+    appSuspensionBlockerId = null;
+  }
   mobileMirror?.stop().catch(() => {});
   if (overlayWin && !overlayWin.isDestroyed()) {
     try { overlayWin.destroy(); } catch (_) {}

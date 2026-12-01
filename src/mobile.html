@@ -472,7 +472,7 @@
   </div>
 </div>
 <div class="toast" id="toast"></div>
-<div class="img-zoom-modal" id="imgZoomModal" onclick="this.style.display='none'">
+<div class="img-zoom-modal" id="imgZoomModal" onclick="closeZoomModal()">
   <img id="imgZoomTarget" alt="Zoomed screenshot" />
 </div>
 
@@ -484,15 +484,31 @@ document.write('<script src="/markdown.js?token=' + encodeURIComponent(TOKEN) + 
 </script>
 <script>
 const $ = (id) => document.getElementById(id);
+const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
 let ws = null;
+let wsReconnectTimer = null;
+let wsReconnectAttempts = 0;
+let pageUnloading = false;
 let fontSize = Number(localStorage.getItem('mobile_fs') || 15);
 let autoJump = true;
 let interimEl = null;
-let activeTimers = new Map();
-const pairMap = new Map(); // pairId -> { data, wrapper, ansEl, timerEl }
+let sharedTickInterval = null;
+const activeTimers = new Map();
+const pairMap = new Map(); // pairId -> { data, wrapper, ansEl, timerEl, actionsEl, renderTimer, renderRaf, lastRender }
 let suppressScrollSyncUntil = 0;
 let scrollSyncTimer = null;
+let scrollSyncRaf = null;
 let lastScrollSentAt = 0;
+let interimRenderTimer = null;
+let latestInterimText = '';
+let wakeLockSentinel = null;
+
+function closeZoomModal() {
+  const modal = $('imgZoomModal');
+  const full = $('imgZoomTarget');
+  if (modal) modal.style.display = 'none';
+  if (full) full.removeAttribute('src');
+}
 
 function computeScrollPayload(overrideRatio = null) {
   const c = $('chatContainer');
@@ -501,7 +517,7 @@ function computeScrollPayload(overrideRatio = null) {
   const ratio = overrideRatio !== null
     ? overrideRatio
     : (maxScroll > 0 ? Math.max(0, Math.min(1, c.scrollTop / maxScroll)) : 0);
-  const pairs = Array.from(c.querySelectorAll('.chat-pair'));
+  const pairs = c.getElementsByClassName('chat-pair');
   let pairIndex = -1;
   let pairRatio = 0;
   for (let i = 0; i < pairs.length; i++) {
@@ -526,15 +542,21 @@ function sendScrollSync(payloadOverride = null) {
 function scheduleScrollSync() {
   if (Date.now() < suppressScrollSyncUntil) return;
   const now = Date.now();
-  if (now - lastScrollSentAt >= 50) {
-    lastScrollSentAt = now;
-    sendScrollSync();
+  if (now - lastScrollSentAt >= 65 && !scrollSyncRaf) {
+    scrollSyncRaf = requestAnimationFrame(() => {
+      scrollSyncRaf = null;
+      if (Date.now() < suppressScrollSyncUntil) return;
+      lastScrollSentAt = Date.now();
+      sendScrollSync();
+    });
   }
   if (scrollSyncTimer) clearTimeout(scrollSyncTimer);
   scrollSyncTimer = setTimeout(() => {
+    scrollSyncTimer = null;
+    if (Date.now() < suppressScrollSyncUntil) return;
     lastScrollSentAt = Date.now();
     sendScrollSync();
-  }, 70);
+  }, 90);
 }
 
 $('chatContainer')?.addEventListener('scroll', scheduleScrollSync, { passive: true });
@@ -554,6 +576,7 @@ function adjustFont(delta) {
 
 function showToast(text) {
   const t = $('toast');
+  if (!t) return;
   t.textContent = text;
   t.style.display = 'block';
   clearTimeout(t._timer);
@@ -590,9 +613,13 @@ window.copyCodeBlock = function (btn) {
   const code = wrap && wrap.querySelector('pre code');
   if (!code) return;
   copyText(code.textContent, 'Code copied!');
-  const orig = btn.textContent;
+  if (!btn.dataset.origLabel) btn.dataset.origLabel = btn.textContent || '📋 Copy';
   btn.textContent = '✓ Copied';
-  setTimeout(() => { btn.textContent = orig; }, 1500);
+  if (btn._copyTimer) clearTimeout(btn._copyTimer);
+  btn._copyTimer = setTimeout(() => {
+    btn._copyTimer = null;
+    if (btn.isConnected) btn.textContent = btn.dataset.origLabel || '📋 Copy';
+  }, 1500);
 };
 
 window.sendFollowUpFromPill = function (btn) {
@@ -600,14 +627,30 @@ window.sendFollowUpFromPill = function (btn) {
   if (q) sendAction('ask', { question: q });
 };
 
-function requestWakeLock() {
+async function requestWakeLock() {
+  if (document.visibilityState !== 'visible') return;
+  if (wakeLockSentinel && !wakeLockSentinel.released) return;
   if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
-    navigator.wakeLock.request('screen').catch(() => {});
+    try {
+      wakeLockSentinel = await navigator.wakeLock.request('screen');
+      wakeLockSentinel.addEventListener('release', () => { wakeLockSentinel = null; }, { once: true });
+    } catch (_) {}
+  }
+}
+function releaseWakeLock() {
+  if (wakeLockSentinel) {
+    const ref = wakeLockSentinel;
+    wakeLockSentinel = null;
+    try { ref.release().catch(() => {}); } catch (_) {}
   }
 }
 document.addEventListener('click', requestWakeLock, { once: true });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') requestWakeLock();
+  if (document.visibilityState === 'visible') {
+    requestWakeLock();
+  } else {
+    releaseWakeLock();
+  }
 });
 
 function toggleAutoScroll() {
@@ -620,7 +663,7 @@ function toggleAutoScroll() {
 function scrollToBottom(smooth = false, fromUser = false) {
   const c = $('chatContainer');
   if (!c) return;
-  if (!fromUser) suppressScrollSyncUntil = Date.now() + 250;
+  if (!fromUser) suppressScrollSyncUntil = Date.now() + (smooth ? 500 : 250);
   c.scrollTo({ top: c.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   if (fromUser) {
     sendScrollSync({ ratio: 1, pairIndex: -1, pairRatio: 0 });
@@ -632,6 +675,7 @@ function scrollToLatestQuestion() {
   const pairs = Array.from(c.querySelectorAll('.chat-pair'));
   const last = pairs[pairs.length - 1];
   if (last) {
+    suppressScrollSyncUntil = Date.now() + 500;
     const targetTop = Math.max(0, last.offsetTop - c.offsetTop - 8);
     const maxScroll = Math.max(1, c.scrollHeight - c.clientHeight);
     c.scrollTo({ top: targetTop, behavior: 'smooth' });
@@ -655,8 +699,7 @@ function updatePendingBanner(text) {
   }
 }
 
-function updateInterimBubble(text) {
-  const clean = String(text || '').trim();
+function renderInterimNow(clean) {
   if (!clean) {
     if (interimEl) { interimEl.remove(); interimEl = null; }
     return;
@@ -673,60 +716,135 @@ function updateInterimBubble(text) {
   if (autoJump) scrollToBottom(false);
 }
 
+function updateInterimBubble(text) {
+  latestInterimText = String(text || '').trim();
+  if (!latestInterimText) {
+    if (interimRenderTimer) { clearTimeout(interimRenderTimer); interimRenderTimer = null; }
+    renderInterimNow('');
+    return;
+  }
+  if (!interimRenderTimer) {
+    renderInterimNow(latestInterimText);
+    interimRenderTimer = setTimeout(() => {
+      interimRenderTimer = null;
+      if (latestInterimText) renderInterimNow(latestInterimText);
+    }, 80);
+  }
+}
+
+function ensureSharedTick() {
+  if (sharedTickInterval || activeTimers.size === 0) return;
+  sharedTickInterval = setInterval(() => {
+    if (activeTimers.size === 0) {
+      clearInterval(sharedTickInterval);
+      sharedTickInterval = null;
+      return;
+    }
+    const now = Date.now();
+    for (const [id, entry] of activeTimers.entries()) {
+      if (!entry || entry.data.done || !entry.timerEl) {
+        activeTimers.delete(id);
+        continue;
+      }
+      const sec = ((now - (entry.data.startTime || now)) / 1000).toFixed(1);
+      entry.timerEl.textContent = entry.data.ttftSec ? `⚡ ${entry.data.ttftSec}s · ⏱️ ${sec}s` : `⏱️ ${sec}s`;
+      if (entry.data.ttftSec) entry.timerEl.classList.add('ready');
+    }
+  }, 200);
+}
+
 function clearTimers() {
-  activeTimers.forEach((id) => clearInterval(id));
+  if (sharedTickInterval) {
+    clearInterval(sharedTickInterval);
+    sharedTickInterval = null;
+  }
   activeTimers.clear();
 }
 
+function cancelPairRender(entry) {
+  if (!entry) return;
+  if (entry.renderTimer) { clearTimeout(entry.renderTimer); entry.renderTimer = null; }
+  if (entry.renderRaf) { cancelAnimationFrame(entry.renderRaf); entry.renderRaf = null; }
+}
+
+function applyPrune(minPairId, stripBeforeId) {
+  for (const [id, entry] of pairMap.entries()) {
+    if (Number.isFinite(minPairId) && id < minPairId) {
+      cancelPairRender(entry);
+      activeTimers.delete(id);
+      if (entry.wrapper && entry.wrapper.parentNode) entry.wrapper.remove();
+      pairMap.delete(id);
+      continue;
+    }
+    if (Number.isFinite(stripBeforeId) && stripBeforeId > 0 && id < stripBeforeId) {
+      if (entry.data && Array.isArray(entry.data.screenshots) && entry.data.screenshots.length > 0) {
+        entry.data.screenshots = [];
+        entry.wrapper?.querySelector('.shot-strip')?.remove();
+      }
+    }
+  }
+}
+
 function createOrUpdatePair(pairData, jumpOnCreate = true) {
+  if (!pairData || typeof pairData !== 'object' || pairData.id == null) return null;
   if (interimEl) { interimEl.remove(); interimEl = null; }
+  latestInterimText = '';
   const idle = $('idleBox');
   if (idle) idle.style.display = 'none';
 
-  let entry = pairMap.get(pairData.id);
+  const normalizedData = {
+    ...pairData,
+    question: typeof pairData.question === 'string' ? pairData.question : String(pairData.question || ''),
+    answer: typeof pairData.answer === 'string' ? pairData.answer : String(pairData.answer || ''),
+    screenshots: Array.isArray(pairData.screenshots)
+      ? pairData.screenshots.filter(s => typeof s === 'string' && RASTER_DATA_URI_RE.test(s))
+      : []
+  };
+
+  let entry = pairMap.get(normalizedData.id);
   if (!entry) {
     const wrapper = document.createElement('div');
     wrapper.className = 'chat-pair';
 
     const qBubble = document.createElement('div');
     qBubble.className = 'bubble bubble-q';
-    if (pairData.rejected) {
+    if (normalizedData.rejected) {
       qBubble.style.borderColor = 'rgba(240,100,100,0.4)';
       qBubble.style.background = 'rgba(240,100,100,0.08)';
     }
 
     const qLabel = document.createElement('div');
     qLabel.className = 'bubble-label';
-    if (pairData.rejected) qLabel.style.color = '#f09595';
+    if (normalizedData.rejected) qLabel.style.color = '#f09595';
     const qLeft = document.createElement('span');
-    qLeft.textContent = pairData.rejected ? '✕ Rejected — not sent' : '🎙️ Interviewer';
+    qLeft.textContent = normalizedData.rejected ? '✕ Rejected — not sent' : '🎙️ Interviewer';
     qLabel.appendChild(qLeft);
-    if (pairData.intent && !pairData.rejected) {
+    if (normalizedData.intent && !normalizedData.rejected) {
       const ib = document.createElement('span');
       ib.className = 'badge-intent';
-      ib.textContent = '🎯 ' + pairData.intent;
+      ib.textContent = '🎯 ' + normalizedData.intent;
       qLabel.appendChild(ib);
     }
 
     const qBody = document.createElement('div');
-    qBody.textContent = pairData.question || '';
+    qBody.textContent = normalizedData.question;
     qBubble.appendChild(qLabel);
     qBubble.appendChild(qBody);
 
-    if (Array.isArray(pairData.screenshots) && pairData.screenshots.length > 0) {
+    if (normalizedData.screenshots.length > 0) {
       const strip = document.createElement('div');
       strip.className = 'shot-strip';
-      pairData.screenshots.forEach((src, sIdx) => {
-        if (typeof src !== 'string' || !src.startsWith('data:image/')) return;
+      normalizedData.screenshots.forEach((src, sIdx) => {
         const img = document.createElement('img');
         img.className = 'shot-thumb';
+        img.loading = 'lazy';
         img.src = src;
         img.alt = 'Captured screen ' + (sIdx + 1);
         img.onclick = () => {
           const modal = $('imgZoomModal');
           const full = $('imgZoomTarget');
-          if (modal && full) {
-            full.src = src;
+          if (modal && full && img.src) {
+            full.src = img.src;
             modal.style.display = 'flex';
           }
         };
@@ -740,7 +858,7 @@ function createOrUpdatePair(pairData, jumpOnCreate = true) {
     let ansEl = null;
     let timerEl = null;
     let actionsEl = null;
-    if (!pairData.rejected) {
+    if (!normalizedData.rejected) {
       const aBubble = document.createElement('div');
       aBubble.className = 'bubble bubble-a';
 
@@ -771,29 +889,35 @@ function createOrUpdatePair(pairData, jumpOnCreate = true) {
     }
 
     $('chatContainer').appendChild(wrapper);
-    entry = { data: { ...pairData }, wrapper, ansEl, timerEl, actionsEl, renderPending: false, lastRender: 0 };
-    pairMap.set(pairData.id, entry);
+    entry = {
+      data: normalizedData,
+      wrapper,
+      ansEl,
+      timerEl,
+      actionsEl,
+      renderTimer: null,
+      renderRaf: null,
+      lastRender: 0
+    };
+    pairMap.set(normalizedData.id, entry);
 
-    if (!pairData.done && !pairData.rejected && timerEl) {
-      const tId = setInterval(() => {
-        if (entry.data.done) {
-          clearInterval(tId);
-          activeTimers.delete(pairData.id);
-          return;
-        }
-        const sec = ((Date.now() - (entry.data.startTime || Date.now())) / 1000).toFixed(1);
-        timerEl.textContent = entry.data.ttftSec ? `⚡ ${entry.data.ttftSec}s · ⏱️ ${sec}s` : `⏱️ ${sec}s`;
-        if (entry.data.ttftSec) timerEl.classList.add('ready');
-      }, 150);
-      activeTimers.set(pairData.id, tId);
+    if (pairMap.size > 40) {
+      const oldestId = pairMap.keys().next().value;
+      if (oldestId !== undefined) applyPrune(oldestId + 1, NaN);
+    }
+
+    if (!normalizedData.done && !normalizedData.rejected && timerEl) {
+      activeTimers.set(normalizedData.id, entry);
+      ensureSharedTick();
     }
 
     if (jumpOnCreate && autoJump) {
-      suppressScrollSyncUntil = Date.now() + 250;
+      suppressScrollSyncUntil = Date.now() + 500;
       $('chatContainer').scrollTo({ top: Math.max(0, wrapper.offsetTop - 8), behavior: 'smooth' });
     }
   } else {
-    entry.data = { ...pairData };
+    entry.data = normalizedData;
+    if (entry.data.done) activeTimers.delete(normalizedData.id);
   }
 
   renderPairAnswer(entry, true);
@@ -801,16 +925,19 @@ function createOrUpdatePair(pairData, jumpOnCreate = true) {
 }
 
 function renderPairAnswer(entry, forceImmediate = false) {
-  if (!entry || !entry.ansEl) return;
+  if (!entry || !entry.ansEl || !entry.wrapper?.isConnected) return;
   const doRender = () => {
-    entry.ansEl.innerHTML = renderMarkdown(entry.data.answer || '');
+    entry.renderTimer = null;
+    entry.renderRaf = null;
+    if (!entry.ansEl || !entry.wrapper?.isConnected) return;
+    entry.ansEl.innerHTML = renderMarkdown(typeof entry.data.answer === 'string' ? entry.data.answer : '');
     entry.lastRender = Date.now();
-    entry.renderPending = false;
     if (entry.data.done && entry.actionsEl) {
       entry.actionsEl.style.display = 'flex';
     }
     if (entry.timerEl) {
       if (entry.data.done) {
+        activeTimers.delete(entry.data.id);
         const dur = entry.data.durationSec != null ? entry.data.durationSec : '?';
         entry.timerEl.textContent = entry.data.ttftSec ? `⚡ ${entry.data.ttftSec}s · ⏱️ ${dur}s` : `✓ ${dur}s`;
         entry.timerEl.classList.add('ready');
@@ -821,22 +948,27 @@ function renderPairAnswer(entry, forceImmediate = false) {
   };
 
   if (forceImmediate) {
+    cancelPairRender(entry);
     doRender();
     return;
   }
-  if (!entry.renderPending) {
+  if (!entry.renderTimer && !entry.renderRaf) {
+    const answerLen = typeof entry.data.answer === 'string' ? entry.data.answer.length : 0;
+    const throttleMs = Math.min(180, 65 + Math.floor(answerLen / 2500) * 25);
     const elapsed = Date.now() - entry.lastRender;
-    const wait = elapsed >= 65 ? 0 : 65 - elapsed;
-    entry.renderPending = true;
-    setTimeout(() => requestAnimationFrame(doRender), wait);
+    const wait = elapsed >= throttleMs ? 0 : throttleMs - elapsed;
+    entry.renderTimer = setTimeout(() => {
+      entry.renderTimer = null;
+      entry.renderRaf = requestAnimationFrame(doRender);
+    }, wait);
   }
 }
 
 function applyControlState(patch) {
-  if (!patch) return;
-  if (patch.model && (patch.model.model || patch.model.provider)) {
+  if (!patch || typeof patch !== 'object') return;
+  if (patch.model && typeof patch.model === 'object' && (patch.model.model || patch.model.provider)) {
     const m = patch.model.model || patch.model.provider;
-    $('modelBadge').textContent = m;
+    $('modelBadge').textContent = String(m);
   }
   if (patch.followUp !== undefined) {
     const btn = $('followUpBtn');
@@ -852,7 +984,13 @@ function applyControlState(patch) {
 
 function resetChatView() {
   clearTimers();
+  for (const entry of pairMap.values()) {
+    cancelPairRender(entry);
+  }
   pairMap.clear();
+  closeZoomModal();
+  if (interimRenderTimer) { clearTimeout(interimRenderTimer); interimRenderTimer = null; }
+  latestInterimText = '';
   interimEl = null;
   updatePendingBanner(null);
   $('chatContainer').innerHTML = '';
@@ -880,12 +1018,25 @@ function submitMobileQuestion() {
   input.blur();
 }
 
+function closeSocketCleanly() {
+  if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
+  if (scrollSyncTimer) { clearTimeout(scrollSyncTimer); scrollSyncTimer = null; }
+  if (scrollSyncRaf) { cancelAnimationFrame(scrollSyncRaf); scrollSyncRaf = null; }
+  if (ws) {
+    try { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(1000, 'cleanup'); } catch (_) {}
+    ws = null;
+  }
+}
+
 function connectSocket() {
+  if (pageUnloading) return;
+  closeSocketCleanly();
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const wsUrl = `${proto}//${window.location.host}/?token=${encodeURIComponent(TOKEN)}`;
   ws = new WebSocket(wsUrl);
 
   ws.onopen = () => {
+    wsReconnectAttempts = 0;
     $('connDot').className = 'dot live';
     $('connLabel').textContent = 'Live';
     requestWakeLock();
@@ -894,39 +1045,44 @@ function connectSocket() {
   ws.onmessage = (evt) => {
     let msg;
     try { msg = JSON.parse(evt.data); } catch { return; }
+    if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'snapshot') {
-      const s = msg.state || {};
+      const s = (msg.state && typeof msg.state === 'object') ? msg.state : {};
       resetChatView();
       applyControlState(s);
-      if (s.interviewerInterim) updateInterimBubble(s.interviewerInterim);
-      updatePendingBanner(s.pendingQuestion);
-      (s.pairs || []).forEach((p, idx, arr) => createOrUpdatePair(p, idx === arr.length - 1));
-      if (!s.pairs || s.pairs.length === 0) {
+      if (typeof s.interviewerInterim === 'string' && s.interviewerInterim) updateInterimBubble(s.interviewerInterim);
+      updatePendingBanner(typeof s.pendingQuestion === 'string' ? s.pendingQuestion : null);
+      const pairs = Array.isArray(s.pairs) ? s.pairs : [];
+      pairs.forEach((p, idx, arr) => createOrUpdatePair(p, idx === arr.length - 1));
+      if (pairs.length === 0) {
         const idle = $('idleBox');
         if (idle) idle.style.display = 'block';
       }
       return;
     }
 
-    if (msg.type === 'question-asked' && msg.pair) {
+    if (msg.type === 'question-asked' && msg.pair && typeof msg.pair === 'object') {
       updatePendingBanner(null);
       createOrUpdatePair(msg.pair, true);
+    } else if (msg.type === 'prune') {
+      applyPrune(Number(msg.minPairId), Number(msg.stripBeforeId));
     } else if (msg.type === 'interviewer-interim') {
-      updateInterimBubble(msg.text);
+      updateInterimBubble(typeof msg.text === 'string' ? msg.text : '');
     } else if (msg.type === 'answer-chunk') {
       const entry = pairMap.get(msg.pairId);
-      if (entry) {
-        entry.data.answer += msg.chunk || '';
-        if (msg.ttftSec != null) entry.data.ttftSec = msg.ttftSec;
+      if (entry && typeof msg.chunk === 'string') {
+        entry.data.answer = (typeof entry.data.answer === 'string' ? entry.data.answer : '') + msg.chunk;
+        if (msg.ttftSec != null) entry.data.ttftSec = Number(msg.ttftSec);
         renderPairAnswer(entry, false);
       }
     } else if (msg.type === 'answer-done') {
       const entry = pairMap.get(msg.pairId);
       if (entry) {
         entry.data.done = true;
-        if (msg.durationSec != null) entry.data.durationSec = msg.durationSec;
-        if (msg.ttftSec != null) entry.data.ttftSec = msg.ttftSec;
+        activeTimers.delete(msg.pairId);
+        if (msg.durationSec != null) entry.data.durationSec = Number(msg.durationSec);
+        if (msg.ttftSec != null) entry.data.ttftSec = Number(msg.ttftSec);
         renderPairAnswer(entry, true);
       }
     } else if (msg.type === 'reasoning-status') {
@@ -937,13 +1093,13 @@ function connectSocket() {
     } else if (msg.type === 'answer-clear') {
       resetChatView();
     } else if (msg.type === 'pending-question') {
-      updatePendingBanner(msg.text || '');
-    } else if (msg.type === 'pending-question-rejected' && msg.pair) {
+      updatePendingBanner(typeof msg.text === 'string' ? msg.text : '');
+    } else if (msg.type === 'pending-question-rejected' && msg.pair && typeof msg.pair === 'object') {
       updatePendingBanner(null);
       createOrUpdatePair(msg.pair, true);
     } else if (msg.type === 'pending-question-cleared') {
       updatePendingBanner(null);
-    } else if (msg.type === 'state') {
+    } else if (msg.type === 'state' && msg.patch && typeof msg.patch === 'object') {
       applyControlState(msg.patch);
     }
   };
@@ -951,11 +1107,25 @@ function connectSocket() {
   ws.onclose = (ev) => {
     $('connDot').className = ev.code === 4403 ? 'dot err' : 'dot';
     $('connLabel').textContent = ev.code === 4403 ? 'Expired QR' : 'Reconnecting…';
-    if (ev.code !== 4403) {
-      setTimeout(connectSocket, 1500);
+    if (ev.code === 4403) {
+      releaseWakeLock();
+      return;
+    }
+    if (!pageUnloading) {
+      const delay = Math.min(15000, Math.round(1500 * Math.pow(1.5, wsReconnectAttempts) + Math.random() * 400));
+      wsReconnectAttempts++;
+      if (wsReconnectTimer) clearTimeout(wsReconnectTimer);
+      wsReconnectTimer = setTimeout(connectSocket, delay);
     }
   };
 }
+
+window.addEventListener('pagehide', () => {
+  pageUnloading = true;
+  clearTimers();
+  releaseWakeLock();
+  closeSocketCleanly();
+});
 
 connectSocket();
 </script>

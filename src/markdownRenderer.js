@@ -1,12 +1,27 @@
 (function (root) {
   function escapeHtml(str) {
-    if (typeof str !== 'string') return String(str || '');
-    return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (str == null) return '';
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
-  function renderMarkdownTable(rows) {
+  function decodeBasicEntities(str) {
+    return String(str || '')
+      .replace(/&#39;/g, "'")
+      .replace(/&quot;/g, '"')
+      .replace(/&gt;/g, '>')
+      .replace(/&lt;/g, '<')
+      .replace(/&amp;/g, '&');
+  }
+
+  function renderMarkdownTable(rows, alreadyEscaped = false) {
     if (!rows || rows.length === 0) return '';
     const isDelimiter = (str) => /^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$/.test(str.trim());
+    const fmt = (cell) => alreadyEscaped ? cell.trim() : escapeHtml(cell.trim());
 
     let headerCells = [];
     let alignments = [];
@@ -24,7 +39,7 @@
     }
 
     const rawHeaders = rows[0].trim().replace(/^\|/, '').replace(/\|$/, '').split('|');
-    headerCells = rawHeaders.map(c => c.trim());
+    headerCells = rawHeaders.map(fmt);
 
     let html = '<div class="md-table-wrap"><table class="md-table"><thead><tr>';
     headerCells.forEach((cell, idx) => {
@@ -41,7 +56,7 @@
       html += '<tr>';
       rawCells.forEach((cell, idx) => {
         const align = alignments[idx] ? ` style="text-align:${alignments[idx]}"` : '';
-        html += `<td${align}>${cell.trim()}</td>`;
+        html += `<td${align}>${fmt(cell)}</td>`;
       });
       html += '</tr>';
     }
@@ -50,8 +65,12 @@
   }
 
   function renderMarkdown(md) {
+    if (md == null) return '';
+    if (typeof md !== 'string') md = String(md);
     if (!md) return '';
 
+    const cbPrefix = '__CB_' + Math.random().toString(36).slice(2, 8) + '_';
+    const cbSuffix = '__';
     const codeBlocks = [];
     let processed = md.replace(/```(?:([a-zA-Z0-9_+-]+)[ \t]*\r?\n)?([\s\S]*?)```/g, (match, lang, code) => {
       const cleanCode = String(code || '').replace(/^\r?\n+|\r?\n+$/g, '');
@@ -62,7 +81,7 @@
         `<pre><code>${escapeHtml(cleanCode)}</code></pre>` +
         `</div>`
       );
-      return '%%CODEBLOCK' + (codeBlocks.length - 1) + '%%';
+      return cbPrefix + (codeBlocks.length - 1) + cbSuffix;
     });
 
     processed = escapeHtml(processed);
@@ -95,7 +114,7 @@
 
     function flushTable() {
       if (tableBuffer.length > 0) {
-        html += renderMarkdownTable(tableBuffer);
+        html += renderMarkdownTable(tableBuffer, true);
         tableBuffer = [];
       }
     }
@@ -153,7 +172,7 @@
         }
       } else if (/^[-*•]\s/.test(trimmed)) {
         if (inCard === 'followup') {
-          const rawQ = trimmed.replace(/^[-*•]\s*/, '').replace(/<[^>]+>/g, '').trim();
+          const rawQ = decodeBasicEntities(trimmed.replace(/^[-*•]\s*/, '').replace(/<[^>]+>/g, '').trim());
           const cleanQ = rawQ.replace(/→.*$/, '').trim();
           const encodedQ = encodeURIComponent(cleanQ);
           html += '<div class="followup-item"><span>' + trimmed + '</span> <button class="ask-pill" data-q="' + encodedQ + '" onclick="sendFollowUpFromPill(this)">⚡ Ask</button></div>';
@@ -165,7 +184,7 @@
       } else if (/^\d+[\.\)]\s/.test(trimmed)) {
         closeList();
         if (inCard === 'followup') {
-          const rawQ = trimmed.replace(/^\d+[\.\)]\s*/, '').replace(/<[^>]+>/g, '').trim();
+          const rawQ = decodeBasicEntities(trimmed.replace(/^\d+[\.\)]\s*/, '').replace(/<[^>]+>/g, '').trim());
           const cleanQ = rawQ.replace(/→.*$/, '').trim();
           const encodedQ = encodeURIComponent(cleanQ);
           html += '<div class="followup-item"><span>' + trimmed + '</span> <button class="ask-pill" data-q="' + encodedQ + '" onclick="sendFollowUpFromPill(this)">⚡ Ask</button></div>';
@@ -173,7 +192,7 @@
           ensureAutoTeleprompter();
           html += '<div style="margin:2px 0;padding-left:4px;">' + trimmed + '</div>';
         }
-      } else if (trimmed.startsWith('<pre>') || trimmed.startsWith('%%CODEBLOCK')) {
+      } else if (trimmed.startsWith('<pre>') || trimmed.startsWith(cbPrefix)) {
         closeList();
         if (inCard === 'teleprompter') closeCard();
         seenSectionHeader = true;
@@ -192,7 +211,7 @@
     closeCard();
 
     codeBlocks.forEach((block, i) => {
-      html = html.replace('%%CODEBLOCK' + i + '%%', () => block);
+      html = html.replace(cbPrefix + i + cbSuffix, () => block);
     });
 
     return html;

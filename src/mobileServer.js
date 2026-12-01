@@ -7,7 +7,25 @@ const { WebSocketServer, WebSocket } = require('ws');
 const QRCode = require('qrcode');
 
 const DEFAULT_PORT = 47832;
-const MAX_PAIRS = 60;
+const MAX_PAIRS = 40;
+const MAX_SHOT_PAIRS = 8;
+const MAX_CLIENTS = 10;
+const MAX_WS_PAYLOAD_BYTES = 2 * 1024 * 1024;
+const MAX_BACKPRESSURE_BYTES = 4 * 1024 * 1024;
+const MAX_IMAGE_DATA_URI_CHARS = 5 * 1024 * 1024;
+const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
+const ALLOWED_ACTIONS = new Set([
+  'ask', 'trigger-answer', 'send-pending', 'discard-pending',
+  'capture-screen', 'toggle-followup', 'toggle-overlay', 'clear', 'scroll'
+]);
+const ALLOWED_STATE_KEYS = new Set(['autoSend', 'followUp', 'micListening', 'overlayVisible', 'model']);
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'Cache-Control': 'no-store'
+};
+const MOBILE_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
 /**
  * Enumerate external IPv4 addresses sorted so real Wi-Fi/Ethernet LAN adapters appear first.
@@ -61,6 +79,8 @@ function createMobileMirror(options = {}) {
   let token = crypto.randomBytes(12).toString('hex');
   let nextPairId = 1;
   let heartbeatTimer = null;
+  const assetCache = new Map();
+  const authFailures = new Map();
 
   const state = {
     pairs: [],
@@ -80,25 +100,89 @@ function createMobileMirror(options = {}) {
   }
 
   function trimHistory() {
+    let pruned = false;
     if (state.pairs.length > MAX_PAIRS) {
       state.pairs.splice(0, state.pairs.length - MAX_PAIRS);
+      pruned = true;
     }
-    const imageCutoff = state.pairs.length - 20;
+    const imageCutoff = state.pairs.length - MAX_SHOT_PAIRS;
+    let strippedShots = false;
     for (let i = 0; i < imageCutoff; i++) {
       if (state.pairs[i] && state.pairs[i].screenshots && state.pairs[i].screenshots.length > 0) {
         state.pairs[i].screenshots = [];
+        strippedShots = true;
       }
+    }
+    if ((pruned || strippedShots) && state.pairs.length > 0) {
+      const minPairId = state.pairs[0].id;
+      const stripBeforeId = imageCutoff > 0 && state.pairs[imageCutoff] ? state.pairs[imageCutoff].id : 0;
+      broadcast({ type: 'prune', minPairId, stripBeforeId });
     }
   }
 
-  function broadcast(payload) {
+  function broadcast(payload, { droppable = false } = {}) {
     if (!wss) return;
-    const msg = JSON.stringify(payload);
+    let msg = null;
     wss.clients.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        try { client.send(msg); } catch (_) {}
+      if (client.readyState !== WebSocket.OPEN) return;
+      if (client.bufferedAmount > MAX_BACKPRESSURE_BYTES) {
+        try { client.terminate(); } catch (_) {}
+        return;
       }
+      if (droppable && client.bufferedAmount > 256 * 1024) {
+        return;
+      }
+      if (!msg) msg = JSON.stringify(payload);
+      try { client.send(msg); } catch (_) {}
     });
+  }
+
+  async function readCachedAsset(filePath) {
+    const stat = await fs.promises.stat(filePath);
+    const prev = assetCache.get(filePath);
+    if (prev && prev.mtimeMs === stat.mtimeMs && prev.size === stat.size) {
+      return prev.content;
+    }
+    const content = await fs.promises.readFile(filePath, 'utf8');
+    assetCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, content });
+    return content;
+  }
+
+  function getClientIp(req) {
+    return String(req?.socket?.remoteAddress || 'unknown');
+  }
+
+  function isRateLimited(ip) {
+    const entry = authFailures.get(ip);
+    if (!entry) return false;
+    if (Date.now() > entry.resetAt) {
+      authFailures.delete(ip);
+      return false;
+    }
+    return entry.count >= 25;
+  }
+
+  function recordAuthFailure(ip) {
+    if (authFailures.size > 200) authFailures.clear();
+    const now = Date.now();
+    const cur = authFailures.get(ip);
+    if (!cur || now > cur.resetAt) {
+      authFailures.set(ip, { count: 1, resetAt: now + 60000 });
+    } else {
+      cur.count++;
+    }
+  }
+
+  function isValidOrigin(req) {
+    const origin = req?.headers?.origin;
+    if (!origin) return true;
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const reqHost = String(req.headers.host || '').toLowerCase();
+      return !!reqHost && originHost === reqHost;
+    } catch {
+      return false;
+    }
   }
 
   function sendSnapshot(client) {
@@ -166,51 +250,59 @@ function createMobileMirror(options = {}) {
 
   function listenOnPort(targetPort) {
     return new Promise((resolve, reject) => {
-      const s = http.createServer((req, res) => {
+      const s = http.createServer(async (req, res) => {
+        const clientIp = getClientIp(req);
+        if (isRateLimited(clientIp)) {
+          res.writeHead(429, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+          res.end('429 Too Many Requests — wait 60s before retrying.');
+          return;
+        }
         const { pathname, token: reqToken } = parseRequestAuth(req.url || '/');
         if (!constantTimeMatch(reqToken, token)) {
-          res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8' });
+          recordAuthFailure(clientIp);
+          res.writeHead(403, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
           res.end('403 Unauthorized — scan a fresh QR code from the desktop app.');
           return;
         }
 
         if (pathname === '/' || pathname === '/index.html') {
           try {
-            const html = fs.readFileSync(htmlPath, 'utf8');
+            const html = await readCachedAsset(htmlPath);
             res.writeHead(200, {
-              'Content-Type': 'text/html; charset=utf-8',
-              'Cache-Control': 'no-store'
+              ...SECURITY_HEADERS,
+              'Content-Security-Policy': MOBILE_CSP,
+              'Content-Type': 'text/html; charset=utf-8'
             });
             res.end(html);
           } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-            res.end('Mobile UI missing: ' + err.message);
+            res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Mobile UI missing');
           }
           return;
         }
 
         if (pathname === '/markdown.js') {
           try {
-            const js = fs.readFileSync(markdownJsPath, 'utf8');
+            const js = await readCachedAsset(markdownJsPath);
             res.writeHead(200, {
-              'Content-Type': 'application/javascript; charset=utf-8',
-              'Cache-Control': 'no-store'
+              ...SECURITY_HEADERS,
+              'Content-Type': 'application/javascript; charset=utf-8'
             });
             res.end(js);
           } catch (err) {
-            res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-            res.end('Markdown helper missing: ' + err.message);
+            res.writeHead(500, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Markdown helper missing');
           }
           return;
         }
 
         if (pathname === '/health') {
-          res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.writeHead(200, { ...SECURITY_HEADERS, 'Content-Type': 'application/json; charset=utf-8' });
           res.end(JSON.stringify({ ok: true, clients: getConnectedCount() }));
           return;
         }
 
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.writeHead(404, { ...SECURITY_HEADERS, 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not found');
       });
 
@@ -235,11 +327,23 @@ function createMobileMirror(options = {}) {
     port = (addr && typeof addr === 'object' && addr.port) ? addr.port : DEFAULT_PORT;
     enabled = true;
 
-    wss = new WebSocketServer({ noServer: true });
+    wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES });
     server.on('upgrade', (request, socket, head) => {
+      const clientIp = getClientIp(request);
+      if (isRateLimited(clientIp)) {
+        socket.write('HTTP/1.1 429 Too Many Requests\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       const { token: wsToken } = parseRequestAuth(request.url || '/');
-      if (!constantTimeMatch(wsToken, token)) {
+      if (!constantTimeMatch(wsToken, token) || !isValidOrigin(request)) {
+        recordAuthFailure(clientIp);
         socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      if (getConnectedCount() >= MAX_CLIENTS) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
         socket.destroy();
         return;
       }
@@ -257,12 +361,23 @@ function createMobileMirror(options = {}) {
       ws.on('message', (raw) => {
         try {
           const msg = JSON.parse(String(raw));
-          if (msg && msg.type === 'ping') {
-            ws.send(JSON.stringify({ type: 'pong' }));
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'ping') {
+            if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'pong' }));
             return;
           }
-          if (msg && typeof msg.action === 'string') {
-            onAction(msg);
+          if (typeof msg.action === 'string' && ALLOWED_ACTIONS.has(msg.action)) {
+            const sanitized = { action: msg.action };
+            if (msg.action === 'ask') {
+              if (typeof msg.question !== 'string') return;
+              sanitized.question = msg.question.trim().slice(0, 4000);
+              if (!sanitized.question) return;
+            } else if (msg.action === 'scroll') {
+              sanitized.ratio = Number.isFinite(Number(msg.ratio)) ? Math.max(0, Math.min(1, Number(msg.ratio))) : 0;
+              sanitized.pairIndex = Number.isInteger(msg.pairIndex) ? Math.max(-1, msg.pairIndex) : -1;
+              sanitized.pairRatio = Number.isFinite(Number(msg.pairRatio)) ? Math.max(0, Math.min(1, Number(msg.pairRatio))) : 0;
+            }
+            onAction(sanitized);
           }
         } catch (_) {}
       });
@@ -290,6 +405,7 @@ function createMobileMirror(options = {}) {
 
   async function stop() {
     enabled = false;
+    authFailures.clear();
     if (heartbeatTimer) {
       clearInterval(heartbeatTimer);
       heartbeatTimer = null;
@@ -301,7 +417,10 @@ function createMobileMirror(options = {}) {
     }
     if (server) {
       await new Promise((resolve) => {
-        try { server.close(() => resolve()); } catch { resolve(); }
+        try {
+          if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+          server.close(() => resolve());
+        } catch { resolve(); }
       });
       server = null;
     }
@@ -310,6 +429,7 @@ function createMobileMirror(options = {}) {
 
   async function regenerateToken(preferredIp = null) {
     token = crypto.randomBytes(12).toString('hex');
+    authFailures.clear();
     if (wss) {
       wss.clients.forEach((ws) => {
         try { ws.close(4403, 'QR token regenerated'); } catch (_) {}
@@ -322,13 +442,19 @@ function createMobileMirror(options = {}) {
   // ── State Event Ingestion (called from main.js IPC handlers) ──
   function onQuestionAsked(qData) {
     const prev = getActivePair();
-    if (prev) prev.done = true;
+    if (prev) {
+      prev.done = true;
+      if (prev.startTime && prev.durationSec == null) {
+        prev.durationSec = Number(((Date.now() - prev.startTime) / 1000).toFixed(1));
+      }
+      broadcast({ type: 'answer-done', pairId: prev.id, durationSec: prev.durationSec, ttftSec: prev.ttftSec });
+    }
 
-    const qText = (typeof qData === 'object' && qData && qData.question) ? qData.question : String(qData || '');
-    const intent = (typeof qData === 'object' && qData && qData.intent) ? qData.intent : '';
-    const startTime = (typeof qData === 'object' && qData && qData.startTime) ? qData.startTime : Date.now();
+    const qText = (typeof qData === 'object' && qData && qData.question) ? String(qData.question) : String(qData || '');
+    const intent = (typeof qData === 'object' && qData && qData.intent) ? String(qData.intent) : '';
+    const startTime = (typeof qData === 'object' && qData && Number.isFinite(Number(qData.startTime))) ? Number(qData.startTime) : Date.now();
     const screenshots = (typeof qData === 'object' && qData && Array.isArray(qData.screenshots))
-      ? qData.screenshots.filter(s => typeof s === 'string' && s.startsWith('data:image/'))
+      ? qData.screenshots.filter(s => typeof s === 'string' && s.length <= MAX_IMAGE_DATA_URI_CHARS && RASTER_DATA_URI_RE.test(s)).slice(0, 8)
       : [];
 
     state.interviewerInterim = '';
@@ -354,7 +480,7 @@ function createMobileMirror(options = {}) {
 
   function onInterviewerInterim(text) {
     state.interviewerInterim = String(text || '');
-    broadcast({ type: 'interviewer-interim', text: state.interviewerInterim });
+    broadcast({ type: 'interviewer-interim', text: state.interviewerInterim }, { droppable: true });
   }
 
   function onAnswerChunk(chunk) {
@@ -447,8 +573,16 @@ function createMobileMirror(options = {}) {
 
   function updateState(patch) {
     if (!patch || typeof patch !== 'object') return;
-    Object.assign(state, patch);
-    broadcast({ type: 'state', patch });
+    const safePatch = {};
+    for (const key of ALLOWED_STATE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(patch, key)) {
+        safePatch[key] = patch[key];
+        state[key] = patch[key];
+      }
+    }
+    if (Object.keys(safePatch).length > 0) {
+      broadcast({ type: 'state', patch: safePatch });
+    }
   }
 
   return {
