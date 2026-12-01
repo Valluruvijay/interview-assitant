@@ -768,14 +768,14 @@ const PROVIDERS = {
     label: 'Gemini API Key',
     placeholder: 'AIzaSy...',
     hint: 'Get yours at aistudio.google.com · Stored locally only.',
-    apiBase: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiBase: 'https://generativelanguage.googleapis.com/v1beta',
     model: 'gemini-3.5-flash-lite',
   },
   gemini2: {
     label: 'Gemini 2 API Key',
     placeholder: 'AIzaSy...',
     hint: 'Get yours at aistudio.google.com – Stored locally only.',
-    apiBase: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    apiBase: 'https://generativelanguage.googleapis.com/v1beta',
     model: 'gemini-4-hydrogen',
   },
   chatgpt: {
@@ -3908,6 +3908,118 @@ function cancelChatGPTPromptPreview() {
   }
 }
 
+function toGeminiParts(content) {
+  if (typeof content === 'string') return [{ text: content }];
+  if (!Array.isArray(content)) return [{ text: String(content || '') }];
+  const parts = [];
+  for (const item of content) {
+    if (!item) continue;
+    if (item.type === 'text' && item.text) {
+      parts.push({ text: item.text });
+    } else if (item.type === 'image_url' && item.image_url?.url) {
+      const url = item.image_url.url;
+      const commaIdx = url.indexOf(',');
+      if (url.startsWith('data:') && commaIdx > 0) {
+        const mimeType = url.slice(5, commaIdx).split(';')[0] || 'image/jpeg';
+        parts.push({ inlineData: { mimeType, data: url.slice(commaIdx + 1) } });
+      }
+    }
+  }
+  return parts.length ? parts : [{ text: '' }];
+}
+
+function buildNativeGeminiPayload(model, sysContent, sanitizedMessages, activeEffort, userTemp, maxTokensBudget) {
+  const contents = [];
+  for (const m of sanitizedMessages) {
+    const role = m.role === 'assistant' ? 'model' : 'user';
+    const parts = toGeminiParts(m.content);
+    const last = contents[contents.length - 1];
+    if (last && last.role === role) {
+      last.parts.push(...parts);
+    } else {
+      contents.push({ role, parts });
+    }
+  }
+
+  const generationConfig = { maxOutputTokens: maxTokensBudget };
+  const isGemini4 = model.startsWith('gemini-4');
+  const isGemini25 = model.startsWith('gemini-2.5');
+  const effort = activeEffort || 'none';
+
+  if (isGemini4) {
+    // Gemini 4 models (e.g. gemini-4-hydrogen) support LOW/MEDIUM/HIGH/XHIGH only and reject temperature/MINIMAL.
+    generationConfig.thinkingConfig = {
+      thinkingLevel: effort === 'none' ? 'LOW' : effort.toUpperCase()
+    };
+  } else if (isGemini25) {
+    if (effort === 'none') {
+      generationConfig.temperature = userTemp;
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    } else {
+      const budgets = { low: 1024, medium: 4096, high: 8192, xhigh: 16384 };
+      generationConfig.thinkingConfig = { thinkingBudget: budgets[effort] || 1024 };
+    }
+  } else {
+    // Gemini 3.x / Flash Lite: omit thinkingConfig when 'none' (sending thinkingBudget:0 returns HTTP 400).
+    if (effort === 'none') {
+      generationConfig.temperature = userTemp;
+    } else {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: effort === 'xhigh' ? 'HIGH' : effort.toUpperCase()
+      };
+    }
+  }
+
+  const payload = { contents, generationConfig };
+  if (sysContent && sysContent.trim()) {
+    payload.systemInstruction = { parts: [{ text: sysContent }] };
+  }
+  return payload;
+}
+
+function parseNativeGeminiSseEvent(p) {
+  if (!p || typeof p !== 'object') {
+    return { textDelta: '', reasoningDelta: '', cachedTokens: 0, error: null };
+  }
+  if (p.error) {
+    return { textDelta: '', reasoningDelta: '', cachedTokens: 0, error: p.error.message || 'Gemini stream error' };
+  }
+  const cachedTokens = p.usageMetadata?.cachedContentTokenCount || 0;
+  let textDelta = '';
+  let reasoningDelta = '';
+  const parts = p.candidates?.[0]?.content?.parts || [];
+  for (const part of parts) {
+    if (!part || typeof part.text !== 'string' || !part.text) continue;
+    if (part.thought === true) {
+      reasoningDelta += part.text;
+    } else {
+      textDelta += part.text;
+    }
+  }
+  return { textDelta, reasoningDelta, cachedTokens, error: null };
+}
+
+function prepareAttemptMessages(baseMessages, effectiveProvider, currentModel, dynRef) {
+  let sanitized = baseMessages.map(m => ({ ...m }));
+  if (effectiveProvider === 'groq' && !currentModel.startsWith('qwen/qwen3.')) {
+    sanitized = sanitized.map(m => {
+      if (typeof m.content === 'string') return m;
+      if (Array.isArray(m.content)) {
+        const textObj = m.content.find(item => item.type === 'text');
+        return { role: m.role, content: textObj ? textObj.text : '' };
+      }
+      return { role: m.role, content: String(m.content || '') };
+    });
+  }
+  if (dynRef && sanitized.length > 0) {
+    const lastMsg = sanitized[sanitized.length - 1];
+    if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
+      lastMsg.content = `[TECHNICAL REFERENCE FOR THIS QUESTION]:\n${dynRef}\n\n${lastMsg.content}`;
+    }
+  }
+  return sanitized;
+}
+
 async function askQuestion(qOverride, imageBase64 = null) {
   const qStartTime = Date.now();
   const capturedImages = imageBase64
@@ -3944,9 +4056,9 @@ async function askQuestion(qOverride, imageBase64 = null) {
   let watchdogFired = false;
   const watchdogTimer = setTimeout(() => {
     watchdogFired = true;
-    console.warn('[Watchdog] AI request exceeded 30s limit. Aborting...');
+    console.warn('[Watchdog] AI request exceeded 35s limit. Aborting...');
     try { currentCtrl.abort(); } catch(e){}
-  }, 30000);
+  }, 35000);
 
   let effectiveProvider = currentProvider;
   let cfg = PROVIDERS[effectiveProvider];
@@ -3995,26 +4107,38 @@ async function askQuestion(qOverride, imageBase64 = null) {
                       (rawSettings.apiKeys?.gemini2 || rawSettings.apiKeys?.gemini) ||
                       rawSettings.geminiSttApiKey || '';
     const ocrPrompt = 'Extract everything visible in this screenshot exactly as written: the question, all answer options, code, tables, labels, and any diagram text. Do not answer it. Output plain text only, no commentary.';
-    const tryVision = async (url, key, model, img) => {
+    const tryVision = async (url, key, model, img, isGeminiNative = false) => {
       const visionCtrl = new AbortController();
       const visionTimeout = setTimeout(() => visionCtrl.abort(), 10000);
       try {
-        const r = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
-          signal: visionCtrl.signal,
-          body: JSON.stringify({
-            model,
-            max_tokens: 2000,
-            messages: [{ role: 'user', content: [
+        const hdrs = isGeminiNative
+          ? { 'Content-Type': 'application/json', 'x-goog-api-key': key }
+          : { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` };
+        const reqBody = isGeminiNative
+          ? buildNativeGeminiPayload(model, '', [{ role: 'user', content: [
               { type: 'text', text: ocrPrompt },
               { type: 'image_url', image_url: { url: img } }
-            ] }]
-          })
+            ] }], 'none', 0.1, 2000)
+          : {
+              model,
+              max_tokens: 2000,
+              messages: [{ role: 'user', content: [
+                { type: 'text', text: ocrPrompt },
+                { type: 'image_url', image_url: { url: img } }
+              ] }]
+            };
+        const r = await fetch(url, {
+          method: 'POST',
+          headers: hdrs,
+          signal: visionCtrl.signal,
+          body: JSON.stringify(reqBody)
         });
         clearTimeout(visionTimeout);
         if (!r.ok) return '';
         const d = await r.json();
+        if (isGeminiNative) {
+          return (d.candidates?.[0]?.content?.parts || []).filter(p => !p.thought && p.text).map(p => p.text).join('').trim();
+        }
         return d.choices?.[0]?.message?.content?.trim() || '';
       } catch (err) {
         clearTimeout(visionTimeout);
@@ -4028,7 +4152,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
       let part = '';
       try {
         if (groqKey) part = await tryVision('https://api.groq.com/openai/v1/chat/completions', groqKey, 'qwen/qwen3.8-27b', images[idx]);
-        if (!part && geminiKey) part = await tryVision('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', geminiKey, 'gemini-3.5-flash-lite', images[idx]);
+        if (!part && geminiKey) part = await tryVision('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', geminiKey, 'gemini-3.5-flash-lite', images[idx], true);
       } catch (vErr) {
         console.warn('Screen OCR attempt failed:', vErr);
       }
@@ -4201,6 +4325,16 @@ async function askQuestion(qOverride, imageBase64 = null) {
       const cerebrasModels = ['qwen-3.8-27b', 'gpt-oss-120b'];
       const chosen = (selectEl && cerebrasModels.includes(selectEl.value)) ? selectEl.value : (cfg.model || 'qwen-3.8-27b');
       modelsToTry = [chosen, ...cerebrasModels.filter(m => m !== chosen)];
+    } else if (effectiveProvider === 'gemini2') {
+      const dropdownModels = selectEl ? Array.from(selectEl.options).map(o => o.value) : [];
+      const chosen = (selectEl && selectEl.value) ? selectEl.value : (cfg.model || 'gemini-4-hydrogen');
+      // Prefer fast, reliable models right behind any preview model when failing over
+      const fallbackOrder = ['gemini-2.5-flash', 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-3.7-flash', 'gemini-3.1-flash-lite'];
+      modelsToTry = [
+        chosen,
+        ...fallbackOrder.filter(m => m !== chosen),
+        ...dropdownModels.filter(m => m !== chosen && !fallbackOrder.includes(m))
+      ];
     } else {
       if (selectEl && selectEl.options.length > 0) {
         modelsToTry.push(selectEl.value);
@@ -4215,82 +4349,79 @@ async function askQuestion(qOverride, imageBase64 = null) {
       }
     }
 
-    let res;
+    const isNativeGemini = (effectiveProvider === 'gemini' || effectiveProvider === 'gemini2');
+    const isOpenAICompatible = ['cerebras', 'groq', 'chatgpt', 'deepseek', 'sarvam'].includes(effectiveProvider);
+    const dynRef = (isNativeGemini || isOpenAICompatible) ? buildReferenceContext(question) : '';
+
+    // ── 🌐 DEEPSEEK LIVE WEB SEARCH & FETCH AUGMENTATION (once per turn) ──
+    if (effectiveProvider === 'deepseek' && window.deepseekWebSearchEnabled && effectiveKey) {
+      try {
+        const urlMatch = question.match(/https?:\/\/[^\s"'<>]+/i);
+        if (urlMatch) {
+          setStatus('🌐 DeepSeek Fetching webpage content…');
+          const fetchedContent = await fetchDeepseekWeb(urlMatch[0], effectiveKey);
+          if (fetchedContent && historyMessages.length > 0) {
+            const lastMsg = historyMessages[historyMessages.length - 1];
+            if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
+              lastMsg.content = `[LIVE WEB FETCH CONTENT via DeepSeek (/tools/fetch) for ${urlMatch[0]}]:\n${fetchedContent.slice(0, 3500)}\n\n${lastMsg.content}`;
+            }
+          }
+        } else {
+          setStatus('🌐 DeepSeek Web Search retrieving live technical docs…');
+          const searchResults = await searchDeepseekWeb(question, effectiveKey, 3);
+          if (searchResults && searchResults.length > 0 && historyMessages.length > 0) {
+            const searchContext = searchResults.map((r, i) =>
+              `Source ${i + 1}: ${r.title} (${r.url})\nSummary: ${r.summary || r.snippet || ''}`
+            ).join('\n\n');
+            const lastMsg = historyMessages[historyMessages.length - 1];
+            if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
+              lastMsg.content = `[LIVE WEB SEARCH CONTEXT via DeepSeek (/tools/search)]:\n${searchContext}\n\n${lastMsg.content}`;
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('[DeepSeek Web Search/Fetch failed gracefully]:', e.message);
+      }
+    }
+
+    let res = null;
+    let prefetchedReader = null;
+    let prefetchedFirstRead = null;
+    let lastAttemptError = null;
     let responsesModeActive = false;
+    let nativeGeminiModeActive = false;
     for (let i = 0; i < modelsToTry.length; i++) {
       const currentModel = modelsToTry[i];
-      const isOpenAICompatible = ['cerebras', 'gemini', 'gemini2', 'groq', 'chatgpt', 'deepseek', 'sarvam'].includes(effectiveProvider);
       const useResponsesApi = effectiveProvider === 'chatgpt' && window.chatgptResponsesEnabled !== false;
+      const attemptHeaders = { 'Content-Type': 'application/json' };
+      nativeGeminiModeActive = isNativeGemini;
+      responsesModeActive = false;
 
-      if (isOpenAICompatible) {
-        headers['Authorization'] = `Bearer ${effectiveKey}`;
-        if (effectiveProvider === 'sarvam') {
-          headers['api-subscription-key'] = effectiveKey;
+      if (isNativeGemini) {
+        attemptHeaders['x-goog-api-key'] = effectiveKey;
+        if (!cachedSessionSystemPrompt) {
+          cachedSessionSystemPrompt = buildChatGPTSystemPrompt('', true);
         }
-        
-        let sanitizedMessages = historyMessages;
-        if (effectiveProvider === 'groq' && !currentModel.startsWith('qwen/qwen3.')) {
-          sanitizedMessages = historyMessages.map(m => {
-            if (typeof m.content === 'string') return m;
-            if (Array.isArray(m.content)) {
-              const textObj = m.content.find(item => item.type === 'text');
-              return { role: m.role, content: textObj ? textObj.text : '' };
-            }
-            return { role: m.role, content: String(m.content || '') };
-          });
+        const sysContent = cachedSessionSystemPrompt;
+        const sanitizedMessages = prepareAttemptMessages(historyMessages, effectiveProvider, currentModel, dynRef);
+        const maxTokensBudget = 4096;
+        const userTemp = (window.currentTemperature !== undefined) ? window.currentTemperature : 0.30;
+        const activeEffort = (window.currentReasoningEffort !== undefined) ? window.currentReasoningEffort : 'none';
+        body = JSON.stringify(
+          buildNativeGeminiPayload(currentModel, sysContent, sanitizedMessages, activeEffort, userTemp, maxTokensBudget)
+        );
+      } else if (isOpenAICompatible) {
+        attemptHeaders['Authorization'] = `Bearer ${effectiveKey}`;
+        if (effectiveProvider === 'sarvam') {
+          attemptHeaders['api-subscription-key'] = effectiveKey;
         }
 
         // ── ⚡ STATIC SESSION SYSTEM PROMPT (100% KV CACHE PREFIX PRESERVATION) ──
-        // Keep the system prompt 100% identical and cached in memory across the entire session
-        // so OpenAI, DeepSeek, and Sarvam automatic Prompt/KV Caching hits 100% of the time!
         if (!cachedSessionSystemPrompt) {
           cachedSessionSystemPrompt = buildChatGPTSystemPrompt('', true);
         }
         let sysContent = cachedSessionSystemPrompt;
-
-        // Dynamic question-specific reference material is attached to the user turn,
-        // so it NEVER changes or invalidates the cached system prompt prefix!
-        const dynRef = buildReferenceContext(question);
-        if (dynRef && sanitizedMessages.length > 0) {
-          const lastMsg = sanitizedMessages[sanitizedMessages.length - 1];
-          if (lastMsg && lastMsg.role === 'user') {
-            if (typeof lastMsg.content === 'string') {
-              lastMsg.content = `[TECHNICAL REFERENCE FOR THIS QUESTION]:\n${dynRef}\n\n${lastMsg.content}`;
-            }
-          }
-        }
-
-        // ── 🌐 DEEPSEEK LIVE WEB SEARCH & FETCH AUGMENTATION ──
-        if (effectiveProvider === 'deepseek' && window.deepseekWebSearchEnabled && effectiveKey) {
-          try {
-            const urlMatch = question.match(/https?:\/\/[^\s"'<>]+/i);
-            if (urlMatch) {
-              setStatus('🌐 DeepSeek Fetching webpage content…');
-              const fetchedContent = await fetchDeepseekWeb(urlMatch[0], effectiveKey);
-              if (fetchedContent && sanitizedMessages.length > 0) {
-                const lastMsg = sanitizedMessages[sanitizedMessages.length - 1];
-                if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
-                  lastMsg.content = `[LIVE WEB FETCH CONTENT via DeepSeek (/tools/fetch) for ${urlMatch[0]}]:\n${fetchedContent.slice(0, 3500)}\n\n${lastMsg.content}`;
-                }
-              }
-            } else {
-              // Pre-query live search via DeepSeek Search API
-              setStatus('🌐 DeepSeek Web Search retrieving live technical docs…');
-              const searchResults = await searchDeepseekWeb(question, effectiveKey, 3);
-              if (searchResults && searchResults.length > 0 && sanitizedMessages.length > 0) {
-                const searchContext = searchResults.map((r, i) => 
-                  `Source ${i + 1}: ${r.title} (${r.url})\nSummary: ${r.summary || r.snippet || ''}`
-                ).join('\n\n');
-                const lastMsg = sanitizedMessages[sanitizedMessages.length - 1];
-                if (lastMsg && lastMsg.role === 'user' && typeof lastMsg.content === 'string') {
-                  lastMsg.content = `[LIVE WEB SEARCH CONTEXT via DeepSeek (/tools/search)]:\n${searchContext}\n\n${lastMsg.content}`;
-                }
-              }
-            }
-          } catch (e) {
-            console.warn('[DeepSeek Web Search/Fetch failed gracefully]:', e.message);
-          }
-        }
+        let sanitizedMessages = prepareAttemptMessages(historyMessages, effectiveProvider, currentModel, dynRef);
 
         const maxTokensBudget = effectiveProvider === 'groq' ? 2800 : 4096;
 
@@ -4328,24 +4459,6 @@ async function askQuestion(qOverride, imageBase64 = null) {
           } else {
             requestBody.max_tokens = maxTokensBudget;
             requestBody.temperature = userTemp;
-          }
-        } else if (effectiveProvider === 'gemini' || effectiveProvider === 'gemini2') {
-          requestBody.max_tokens = maxTokensBudget;
-          const isGemini4 = currentModel.startsWith('gemini-4');
-          if (activeEffort === 'none') {
-            if (isGemini4) {
-              // Gemini 4 models (e.g. gemini-4-hydrogen) require reasoning enabled; clamp 'none' to 'low'.
-              requestBody.reasoning_effort = 'low';
-              delete requestBody.temperature;
-            } else {
-              // Option A: Fast Mode (Thinking OFF — Custom Temp active)
-              requestBody.reasoning_effort = 'none';
-              requestBody.temperature = userTemp;
-            }
-          } else {
-            // Option B: Reasoning ON (low / medium / high / xhigh on Gemini 4)
-            requestBody.reasoning_effort = (!isGemini4 && activeEffort === 'xhigh') ? 'high' : activeEffort;
-            delete requestBody.temperature;
           }
         } else if (effectiveProvider === 'deepseek') {
           // Normalize model ID to official DeepSeek API endpoints:
@@ -4431,9 +4544,9 @@ async function askQuestion(qOverride, imageBase64 = null) {
         }
         body = JSON.stringify(requestBody);
       } else {
-        headers['x-api-key'] = effectiveKey;
-        headers['anthropic-version'] = '2023-06-01';
-        headers['anthropic-beta'] = 'prompt-caching-2024-07-31';
+        attemptHeaders['x-api-key'] = effectiveKey;
+        attemptHeaders['anthropic-version'] = '2023-06-01';
+        attemptHeaders['anthropic-beta'] = 'prompt-caching-2024-07-31';
         if (!cachedSessionSystemPrompt) {
           cachedSessionSystemPrompt = buildChatGPTSystemPrompt('', true);
         }
@@ -4454,7 +4567,9 @@ async function askQuestion(qOverride, imageBase64 = null) {
       }
 
       let endpoint;
-      if (effectiveProvider === 'sarvam') {
+      if (isNativeGemini) {
+        endpoint = `${cfg.apiBase}/models/${encodeURIComponent(currentModel)}:streamGenerateContent?alt=sse`;
+      } else if (effectiveProvider === 'sarvam') {
         endpoint = 'https://api.sarvam.ai/v2/chat/completions';
       } else if (isOpenAICompatible) {
         endpoint = useResponsesApi ? `${cfg.apiBase}/responses` : `${cfg.apiBase}/chat/completions`;
@@ -4462,40 +4577,85 @@ async function askQuestion(qOverride, imageBase64 = null) {
         endpoint = `${cfg.apiBase}/messages`;
       }
 
-      res = await fetch(endpoint, { 
-        method: 'POST', 
-        headers, 
-        body,
-        signal: activeAbortController.signal
-      });
-
-      if (!res.ok && res.status === 400 && isOpenAICompatible && effectiveProvider === 'chatgpt') {
-        try {
-          const errText = await res.clone().text();
-          if (/service_tier/i.test(errText)) {
-            const parsedBody = JSON.parse(body);
-            if (parsedBody.service_tier) {
-              console.warn('[ChatGPT Fast Tier] Rejected service_tier="' + parsedBody.service_tier + '", retrying standard tier...');
-              delete parsedBody.service_tier;
-              setStatus('⚠️ Fast service tier unavailable on this key — retrying standard tier…');
-              res = await fetch(endpoint, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify(parsedBody),
-                signal: activeAbortController.signal
-              });
-            }
-          }
-        } catch (_) {}
+      const hasFallback = i < modelsToTry.length - 1;
+      const attemptCtrl = new AbortController();
+      let attemptTimedOut = false;
+      const onParentAbort = () => {
+        try { attemptCtrl.abort(); } catch (_) {}
+      };
+      if (currentCtrl.signal.aborted) {
+        onParentAbort();
+      } else {
+        currentCtrl.signal.addEventListener('abort', onParentAbort, { once: true });
       }
+      const attemptTimeoutMs = isNativeGemini ? 9000 : 12000;
+      const attemptTimer = hasFallback
+        ? setTimeout(() => {
+            attemptTimedOut = true;
+            console.warn(`[Fallback Timer] ${currentModel} exceeded ${attemptTimeoutMs}ms without response. Switching to ${modelsToTry[i + 1]}...`);
+            try { attemptCtrl.abort(); } catch (_) {}
+          }, attemptTimeoutMs)
+        : null;
 
-      if (res.ok) {
-        break;
-      } else if (i < modelsToTry.length - 1) {
-        setStatus(`⚠️ Model ${currentModel} failed (HTTP ${res.status}), trying fallback...`);
+      try {
+        res = await fetch(endpoint, {
+          method: 'POST',
+          headers: attemptHeaders,
+          body,
+          signal: attemptCtrl.signal
+        });
+
+        if (!res.ok && res.status === 400 && isOpenAICompatible && effectiveProvider === 'chatgpt') {
+          try {
+            const errText = await res.clone().text();
+            if (/service_tier/i.test(errText)) {
+              const parsedBody = JSON.parse(body);
+              if (parsedBody.service_tier) {
+                console.warn('[ChatGPT Fast Tier] Rejected service_tier="' + parsedBody.service_tier + '", retrying standard tier...');
+                delete parsedBody.service_tier;
+                setStatus('⚠️ Fast service tier unavailable on this key — retrying standard tier…');
+                res = await fetch(endpoint, {
+                  method: 'POST',
+                  headers: attemptHeaders,
+                  body: JSON.stringify(parsedBody),
+                  signal: attemptCtrl.signal
+                });
+              }
+            }
+          } catch (_) {}
+        }
+
+        if (res.ok) {
+          if (hasFallback && res.body && typeof res.body.getReader === 'function') {
+            prefetchedReader = res.body.getReader();
+            prefetchedFirstRead = await prefetchedReader.read();
+          }
+          if (attemptTimer) clearTimeout(attemptTimer);
+          break;
+        }
+
+        if (attemptTimer) clearTimeout(attemptTimer);
+        currentCtrl.signal.removeEventListener('abort', onParentAbort);
+        if (hasFallback) {
+          console.warn(`[Model Fallback] ${currentModel} failed (HTTP ${res.status}), switching to ${modelsToTry[i + 1]}`);
+          setStatus(`⚠️ Model ${currentModel} unavailable (HTTP ${res.status}), switching to ${modelsToTry[i + 1]}…`);
+        }
+      } catch (attemptErr) {
+        if (attemptTimer) clearTimeout(attemptTimer);
+        currentCtrl.signal.removeEventListener('abort', onParentAbort);
+        prefetchedReader = null;
+        prefetchedFirstRead = null;
+        if (currentCtrl.signal.aborted || !attemptTimedOut || !hasFallback) {
+          throw attemptErr;
+        }
+        lastAttemptError = attemptErr;
+        setStatus(`⏱️ ${currentModel} took too long, switching to ${modelsToTry[i + 1]}…`);
       }
     }
 
+    if (!res) {
+      throw lastAttemptError || new Error(`No response from ${effectiveProvider.toUpperCase()}`);
+    }
     if (!res.ok) {
       let errMsg = `HTTP ${res.status}`;
       try {
@@ -4519,7 +4679,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
       throw new Error(errMsg);
     }
 
-    const reader = res.body.getReader();
+    const reader = prefetchedReader || res.body.getReader();
     const decoder = new TextDecoder();
     let buf = '';
     let rawAccumulatedAnswer = '';
@@ -4528,21 +4688,46 @@ async function askQuestion(qOverride, imageBase64 = null) {
     let cachedTokensFound = 0;
     let streamError = null;
     let lastCtrlLiveUpdate = 0;
+    const markReasoningActive = () => {
+      if (!cleanAnswerStreamed && !isCurrentlyReasoning) {
+        isCurrentlyReasoning = true;
+        setStatus(`🤔 ${effectiveProvider.toUpperCase()} is reasoning…`);
+        ipcRenderer.send('reasoning-status', { isReasoning: true });
+        const liveAns = $('ctrlLiveAnswer');
+        if (liveAns) {
+          liveAns.innerHTML = `<span style="color:#f59e0b;font-weight:600;">🤔 Reasoning in progress…</span>`;
+        }
+        const manualLive = $('manualLiveAnswer');
+        const manualBadge = $('manualOutputBadge');
+        if (manualLive) {
+          manualLive.innerHTML = `<span style="color:#f59e0b;font-weight:600;">🤔 Reasoning in progress…</span>`;
+        }
+        if (manualBadge) manualBadge.textContent = '🤔 Reasoning';
+      }
+    };
 
     while (true) {
-      const { done, value } = await reader.read();
+      let readRes;
+      if (prefetchedFirstRead) {
+        readRes = prefetchedFirstRead;
+        prefetchedFirstRead = null;
+      } else {
+        readRes = await reader.read();
+      }
+      const { done, value } = readRes;
       if (done) break;
       buf += decoder.decode(value, { stream: true });
       const lines = buf.split('\n');
       buf = lines.pop();
-      for (const line of lines) {
+      for (const rawLine of lines) {
+        const line = rawLine.trimEnd();
         if (line.startsWith(': keep-alive')) {
           setStatus(`⏳ ${effectiveProvider.toUpperCase()} is queued on their cloud (holding connection open…)`);
           continue;
         }
-        if (!line.startsWith('data: ')) continue;
-        const dataStr = line.slice(6).trim();
-        if (dataStr === '[DONE]') continue;
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') continue;
         try {
           const p = JSON.parse(dataStr);
 
@@ -4557,7 +4742,16 @@ async function askQuestion(qOverride, imageBase64 = null) {
           }
 
           let chunk = '';
-          if (responsesModeActive) {
+          if (nativeGeminiModeActive) {
+            const gem = parseNativeGeminiSseEvent(p);
+            if (gem.error) streamError = gem.error;
+            if (gem.cachedTokens > 0) cachedTokensFound = gem.cachedTokens;
+            if (gem.reasoningDelta) {
+              rawAccumulatedReasoning += gem.reasoningDelta;
+              markReasoningActive();
+            }
+            chunk = gem.textDelta;
+          } else if (responsesModeActive) {
             // OpenAI Responses API event stream
             if (p.type === 'response.output_text.delta') {
               chunk = p.delta || '';
@@ -4566,11 +4760,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
               (p.type === 'response.output_item.added' && p.item?.type === 'reasoning')
             ) {
               if (p.delta) rawAccumulatedReasoning += p.delta;
-              if (!cleanAnswerStreamed && !isCurrentlyReasoning) {
-                isCurrentlyReasoning = true;
-                setStatus('🤔 Reasoning in progress…');
-                ipcRenderer.send('reasoning-status', { isReasoning: true });
-              }
+              markReasoningActive();
             } else if (p.type === 'response.failed' || p.type === 'error') {
               streamError = p.response?.error?.message || p.error?.message || p.message || 'Responses API stream error';
             }
@@ -4582,21 +4772,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
           const reasoningDelta = p.choices?.[0]?.delta?.reasoning_content || p.choices?.[0]?.delta?.reasoning;
           if (reasoningDelta) {
             rawAccumulatedReasoning += reasoningDelta;
-            if (!cleanAnswerStreamed) {
-              isCurrentlyReasoning = true;
-              setStatus(`🤔 ${effectiveProvider.toUpperCase()} is reasoning…`);
-              ipcRenderer.send('reasoning-status', { isReasoning: true });
-              const liveAns = $('ctrlLiveAnswer');
-              if (liveAns) {
-                liveAns.innerHTML = `<span style="color:#f59e0b;font-weight:600;">🤔 Reasoning in progress…</span>`;
-              }
-              const manualLive = $('manualLiveAnswer');
-              const manualBadge = $('manualOutputBadge');
-              if (manualLive) {
-                manualLive.innerHTML = `<span style="color:#f59e0b;font-weight:600;">🤔 Reasoning in progress…</span>`;
-              }
-              if (manualBadge) manualBadge.textContent = '🤔 Reasoning';
-            }
+            markReasoningActive();
           }
 
           if (chunk) {
@@ -4614,21 +4790,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
               }
             } else {
               // Still inside <think>...</think>
-              if (!isCurrentlyReasoning) {
-                isCurrentlyReasoning = true;
-                setStatus(`🤔 ${effectiveProvider.toUpperCase()} is reasoning…`);
-                ipcRenderer.send('reasoning-status', { isReasoning: true });
-                const liveAns = $('ctrlLiveAnswer');
-                if (liveAns) {
-                  liveAns.innerHTML = `<span style="color:#f59e0b;font-weight:600;">🤔 Reasoning in progress…</span>`;
-                }
-                const manualLive = $('manualLiveAnswer');
-                const manualBadge = $('manualOutputBadge');
-                if (manualLive) {
-                  manualLive.innerHTML = `<span style="color:#f59e0b;font-weight:600;">🤔 Reasoning in progress…</span>`;
-                }
-                if (manualBadge) manualBadge.textContent = '🤔 Reasoning';
-              }
+              markReasoningActive();
             }
 
             if (currentVisibleAnswer.length > cleanAnswerStreamed) {
