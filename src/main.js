@@ -33,6 +33,7 @@ const { app, BrowserWindow, ipcMain, globalShortcut, screen, shell, dialog, sess
 const path = require('path');
 const fs = require('fs');
 const { createMobileMirror } = require('./mobileServer');
+const { buildSessionReportText, buildSessionReportHtml } = require('./sessionExport');
 
 let appSuspensionBlockerId = null;
 
@@ -538,6 +539,12 @@ if (!isPrimaryInstance) {
           safeSend(overlayWin, 'answer-clear');
           safeSend(controlWin, 'abort-generation');
           mobileMirror?.onAnswerClear();
+        } else if (msg.action === 'scroll') {
+          safeSend(overlayWin, 'mobile-scroll-sync', {
+            ratio: Number(msg.ratio) || 0,
+            pairIndex: Number.isInteger(msg.pairIndex) ? msg.pairIndex : -1,
+            pairRatio: Number(msg.pairRatio) || 0
+          });
         }
       }
     });
@@ -1104,33 +1111,59 @@ ipcMain.handle('get-displays', () =>
   }))
 );
 
-ipcMain.on('export-session-pdf', async (_, session) => {
-  const { filePath } = await dialog.showSaveDialog({
-    defaultPath: `InterviewAI-Session-${new Date().toLocaleDateString('en-GB').replace(/\//g, '-')}.txt`,
-    filters: [{ name: 'Text File', extensions: ['txt'] }]
+ipcMain.handle('export-session-pdf', async (_, session) => {
+  const dateTag = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+  const parentWin = controlWin && !controlWin.isDestroyed() ? controlWin : undefined;
+  const { canceled, filePath } = await dialog.showSaveDialog(parentWin, {
+    title: 'Export Interview Session as PDF',
+    defaultPath: `InterviewAI-Session-${dateTag}.pdf`,
+    filters: [
+      { name: 'PDF Document', extensions: ['pdf'] },
+      { name: 'Text File', extensions: ['txt'] }
+    ]
   });
-  if (!filePath) return;
-  let content = `InterviewAI Pro — Session Report\n`;
-  content += `Date: ${new Date(session.date).toLocaleString()}\n`;
-  content += `Role: ${session.role || 'General'}\n`;
-  content += `Company: ${session.company || 'N/A'}\n\n${'='.repeat(60)}\n\n`;
-  let lastTime = null;
-  session.qa.forEach((item, i) => {
-    if (item.role === 'candidate') {
-      content += `Candidate note ${i + 1}: ${item.text || ''}\n\n${'─'.repeat(40)}\n\n`;
-    } else {
-      let duration = item.durationSec;
-      if (!duration && item.time && lastTime) {
-        const delta = ((new Date(item.time).getTime() - lastTime) / 1000).toFixed(1);
-        if (delta > 0 && delta < 180) duration = delta;
+  if (canceled || !filePath) return { saved: false, canceled: true };
+
+  if (path.extname(filePath).toLowerCase() === '.txt') {
+    fs.writeFileSync(filePath, buildSessionReportText(session), 'utf8');
+    shell.openPath(filePath);
+    return { saved: true, filePath, format: 'txt' };
+  }
+
+  let pdfWin = null;
+  const tmpHtmlPath = path.join(os.tmpdir(), `interviewai-session-${Date.now()}.html`);
+  try {
+    fs.writeFileSync(tmpHtmlPath, buildSessionReportHtml(session), 'utf8');
+    pdfWin = new BrowserWindow({
+      show: false,
+      skipTaskbar: true,
+      width: 794,
+      height: 1123,
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true
       }
-      if (item.time) lastTime = new Date(item.time).getTime();
-      const timeStr = duration ? ` [⏱️ ${duration}s response time]` : '';
-      content += `Q${i + 1}${timeStr}: ${item.question || ''}\n\nA: ${item.answer || ''}\n\n${'─'.repeat(40)}\n\n`;
+    });
+    await pdfWin.loadFile(tmpHtmlPath);
+    await pdfWin.webContents.executeJavaScript(
+      'document.fonts && document.fonts.ready ? document.fonts.ready.then(() => true) : true'
+    ).catch(() => true);
+    const pdfBuffer = await pdfWin.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4'
+    });
+    fs.writeFileSync(filePath, pdfBuffer);
+    shell.openPath(filePath);
+    return { saved: true, filePath, format: 'pdf' };
+  } catch (err) {
+    console.error('[PDF Export Error]:', err);
+    return { saved: false, error: err.message || 'Failed to generate PDF.' };
+  } finally {
+    if (pdfWin && !pdfWin.isDestroyed()) {
+      try { pdfWin.destroy(); } catch (_) {}
     }
-  });
-  fs.writeFileSync(filePath, content, 'utf8');
-  shell.openPath(filePath);
+    try { fs.unlinkSync(tmpHtmlPath); } catch (_) {}
+  }
 });
 
 ipcMain.on('minimize-control', () => {

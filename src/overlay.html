@@ -1329,6 +1329,29 @@ function scrollToCurrentQuestion(smooth = false, showToast = false) {
   if (showToast) showOverlayToast('⬆ Current question');
 }
 
+ipcRenderer.on('mobile-scroll-sync', (_, data) => {
+  const c = $('chatContainer');
+  if (!c || !data) return;
+  const maxScroll = Math.max(0, c.scrollHeight - c.clientHeight);
+  if (maxScroll <= 0) return;
+
+  const ratio = Math.max(0, Math.min(1, Number(data.ratio) || 0));
+  let targetTop = ratio * maxScroll;
+
+  const pairs = c.querySelectorAll('.chat-pair');
+  if (ratio > 0.015 && ratio < 0.985 && Number.isInteger(data.pairIndex) && data.pairIndex >= 0 && pairs[data.pairIndex]) {
+    const el = pairs[data.pairIndex];
+    const baseTop = el.offsetTop - c.offsetTop;
+    targetTop = baseTop + (Math.max(0, Math.min(1, Number(data.pairRatio) || 0)) * el.offsetHeight);
+  } else if (ratio <= 0.015) {
+    targetTop = 0;
+  } else if (ratio >= 0.985) {
+    targetTop = maxScroll;
+  }
+
+  c.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
+});
+
 let currentCandidatePair = null;
 let currentInterviewerPair = null;
 

@@ -1,0 +1,276 @@
+const { escapeHtml, renderMarkdown } = require('./markdownRenderer');
+
+function computeItemDuration(item, lastTimeMs) {
+  let duration = item.durationSec;
+  let nextLastTimeMs = lastTimeMs;
+  if (!duration && item.time && lastTimeMs) {
+    const delta = ((new Date(item.time).getTime() - lastTimeMs) / 1000).toFixed(1);
+    if (delta > 0 && delta < 180) duration = delta;
+  }
+  if (item.time) nextLastTimeMs = new Date(item.time).getTime();
+  return { duration, nextLastTimeMs };
+}
+
+function buildSessionReportText(session) {
+  const s = session || {};
+  const items = Array.isArray(s.qa) ? s.qa : [];
+  let content = 'InterviewAI Pro — Session Report\n';
+  content += `Date: ${s.date ? new Date(s.date).toLocaleString() : new Date().toLocaleString()}\n`;
+  content += `Role: ${s.role || 'General'}\n`;
+  content += `Company: ${s.company || 'N/A'}\n\n${'='.repeat(60)}\n\n`;
+
+  let lastTime = null;
+  items.forEach((item, i) => {
+    if (item.role === 'candidate') {
+      content += `Candidate note ${i + 1}: ${item.text || ''}\n\n${'─'.repeat(40)}\n\n`;
+      return;
+    }
+    const res = computeItemDuration(item, lastTime);
+    lastTime = res.nextLastTimeMs;
+    const timeStr = res.duration ? ` [⏱️ ${res.duration}s response time]` : '';
+    content += `Q${i + 1}${timeStr}: ${item.question || ''}\n\nA: ${item.answer || ''}\n\n${'─'.repeat(40)}\n\n`;
+  });
+  return content;
+}
+
+function buildSessionReportHtml(session) {
+  const s = session || {};
+  const items = Array.isArray(s.qa) ? s.qa : [];
+  const dateStr = s.date ? new Date(s.date).toLocaleString() : new Date().toLocaleString();
+  const roleStr = escapeHtml(s.role || 'General');
+  const companyStr = escapeHtml(s.company || 'N/A');
+
+  let lastTime = null;
+  let qCounter = 0;
+  const blocks = items.map((item, i) => {
+    if (item.role === 'candidate') {
+      return `
+        <div class="card candidate">
+          <div class="label">👤 Candidate Note ${i + 1}</div>
+          <div class="q-text">${escapeHtml(item.text || '')}</div>
+        </div>`;
+    }
+    qCounter++;
+    const res = computeItemDuration(item, lastTime);
+    lastTime = res.nextLastTimeMs;
+    const durBadge = res.duration ? `<span class="badge">⏱️ ${escapeHtml(String(res.duration))}s</span>` : '';
+    const answerHtml = renderMarkdown(item.answer || '');
+    const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
+    const shotNote = shotPaths.length
+      ? `<div class="shot-meta">📸 Attached screenshot(s): ${shotPaths.map(p => escapeHtml(p)).join(', ')}</div>`
+      : '';
+
+    return `
+      <div class="card">
+        <div class="q-box">
+          <div class="q-head">
+            <span class="label">🎤 Question ${qCounter}</span>
+            ${durBadge}
+          </div>
+          <div class="q-text">${escapeHtml(item.question || '')}</div>
+          ${shotNote}
+        </div>
+        <div class="a-box">
+          <div class="a-label">🤖 AI Answer</div>
+          <div class="a-body">${answerHtml}</div>
+        </div>
+      </div>`;
+  }).join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>InterviewAI Pro — Session Report</title>
+<style>
+  @page { size: A4; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    color: #0f172a;
+    background: #ffffff;
+    margin: 0;
+    padding: 0;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .header {
+    border-bottom: 2px solid #0f766e;
+    padding-bottom: 10px;
+    margin-bottom: 16px;
+  }
+  .header h1 {
+    margin: 0 0 6px;
+    font-size: 19px;
+    color: #0f172a;
+  }
+  .meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px;
+    font-size: 11px;
+    color: #475569;
+  }
+  .card {
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+    margin-bottom: 14px;
+    overflow: hidden;
+    page-break-inside: avoid;
+  }
+  .card.candidate {
+    padding: 10px 12px;
+    background: #f0fdf4;
+    border-left: 4px solid #10b981;
+  }
+  .q-box {
+    background: #fffbeb;
+    border-bottom: 1px solid #fde68a;
+    border-left: 4px solid #f59e0b;
+    padding: 9px 12px;
+  }
+  .q-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    color: #b45309;
+  }
+  .badge {
+    font-size: 10px;
+    font-family: Consolas, monospace;
+    font-weight: 700;
+    color: #0369a1;
+    background: #e0f2fe;
+    border: 1px solid #bae6fd;
+    padding: 1px 6px;
+    border-radius: 4px;
+  }
+  .q-text {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #1e293b;
+    white-space: pre-wrap;
+  }
+  .shot-meta {
+    font-size: 10px;
+    color: #047857;
+    margin-top: 5px;
+    word-break: break-all;
+  }
+  .a-box {
+    padding: 10px 12px;
+    background: #ffffff;
+  }
+  .a-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    color: #0284c7;
+    margin-bottom: 6px;
+  }
+  .teleprompter-card {
+    background: #f0f9ff;
+    border: 1px solid #bae6fd;
+    border-left: 3px solid #0284c7;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin: 4px 0 8px;
+  }
+  .teleprompter-card .tp-title {
+    color: #0369a1;
+    font-weight: 700;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .teleprompter-card ul { margin: 4px 0; padding-left: 18px; }
+  .teleprompter-card li { margin: 2px 0; color: #0f172a; }
+  .followup-card {
+    background: #faf5ff;
+    border: 1px solid #e9d5ff;
+    border-left: 3px solid #9333ea;
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin: 8px 0 4px;
+  }
+  .followup-card .fp-title {
+    color: #7e22ce;
+    font-weight: 700;
+    font-size: 10.5px;
+    text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .ask-pill, .code-copy-btn { display: none; }
+  .code-block-wrap {
+    margin: 6px 0;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .code-block-header {
+    background: #f1f5f9;
+    padding: 4px 8px;
+    border-bottom: 1px solid #cbd5e1;
+    font-size: 10px;
+    font-weight: 700;
+    color: #0f766e;
+    text-transform: uppercase;
+  }
+  pre {
+    margin: 0;
+    padding: 8px 10px;
+    background: #f8fafc;
+    color: #0f172a;
+    font-family: Consolas, monospace;
+    font-size: 10.5px;
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  code {
+    background: #f1f5f9;
+    padding: 1px 4px;
+    border-radius: 3px;
+    font-family: Consolas, monospace;
+    font-size: 11px;
+  }
+  pre code { background: transparent; padding: 0; }
+  .md-table-wrap { margin: 6px 0; }
+  .md-table { width: 100%; border-collapse: collapse; font-size: 10.5px; }
+  .md-table th {
+    background: #ecfdf5;
+    color: #065f46;
+    border: 1px solid #cbd5e1;
+    padding: 5px 7px;
+    text-align: left;
+  }
+  .md-table td {
+    border: 1px solid #cbd5e1;
+    padding: 5px 7px;
+    vertical-align: top;
+  }
+</style>
+</head>
+<body>
+  <div class="header">
+    <h1>InterviewAI Pro — Session Report</h1>
+    <div class="meta">
+      <span><strong>Date:</strong> ${escapeHtml(dateStr)}</span>
+      <span><strong>Role:</strong> ${roleStr}</span>
+      <span><strong>Company:</strong> ${companyStr}</span>
+      <span><strong>Interactions:</strong> ${items.length}</span>
+    </div>
+  </div>
+  ${blocks || '<p>No interactions recorded in this session.</p>'}
+</body>
+</html>`;
+}
+
+module.exports = { buildSessionReportText, buildSessionReportHtml };

@@ -4841,8 +4841,29 @@ function viewSession(i) {
   };
 }
 
-function exportSession(i) {
-  if (window._sessions) ipcRenderer.send('export-session-pdf', window._sessions[i]);
+async function exportSession(i) {
+  if (!window._sessions || !window._sessions[i]) return;
+  const btn = $('downloadSessionBtn');
+  const origText = btn ? btn.textContent : '⬇ Download PDF';
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = '⏳ Generating PDF…';
+  }
+  try {
+    const res = await ipcRenderer.invoke('export-session-pdf', window._sessions[i]);
+    if (res && res.saved) {
+      setStatus(`✓ Saved ${res.format === 'txt' ? 'text report' : 'PDF'}: ${res.filePath}`);
+    } else if (res && !res.canceled) {
+      setStatus('❌ PDF export failed: ' + (res.error || 'Unknown error'));
+    }
+  } catch (err) {
+    setStatus('❌ PDF export error: ' + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
+  }
 }
 
 // ── SETTINGS ──────────────────────────────────────────────

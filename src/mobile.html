@@ -415,7 +415,7 @@
 
   <div class="floating-jump">
     <button type="button" class="jump-btn" onclick="scrollToLatestQuestion()">⬆ Q</button>
-    <button type="button" class="jump-btn" onclick="scrollToBottom(true)">⬇</button>
+    <button type="button" class="jump-btn" onclick="scrollToBottom(true, true)">⬇</button>
   </div>
 
   <div class="pending-box" id="pendingBox">
@@ -456,6 +456,54 @@ let autoJump = true;
 let interimEl = null;
 let activeTimers = new Map();
 const pairMap = new Map(); // pairId -> { data, wrapper, ansEl, timerEl }
+let suppressScrollSyncUntil = 0;
+let scrollSyncTimer = null;
+let lastScrollSentAt = 0;
+
+function computeScrollPayload(overrideRatio = null) {
+  const c = $('chatContainer');
+  if (!c) return { ratio: 0, pairIndex: -1, pairRatio: 0 };
+  const maxScroll = Math.max(0, c.scrollHeight - c.clientHeight);
+  const ratio = overrideRatio !== null
+    ? overrideRatio
+    : (maxScroll > 0 ? Math.max(0, Math.min(1, c.scrollTop / maxScroll)) : 0);
+  const pairs = Array.from(c.querySelectorAll('.chat-pair'));
+  let pairIndex = -1;
+  let pairRatio = 0;
+  for (let i = 0; i < pairs.length; i++) {
+    const el = pairs[i];
+    const top = el.offsetTop - c.offsetTop;
+    const h = Math.max(1, el.offsetHeight);
+    if (c.scrollTop >= top - 8 && c.scrollTop <= top + h) {
+      pairIndex = i;
+      pairRatio = Math.max(0, Math.min(1, (c.scrollTop - top) / h));
+      break;
+    }
+  }
+  return { ratio, pairIndex, pairRatio };
+}
+
+function sendScrollSync(payloadOverride = null) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  const payload = payloadOverride || computeScrollPayload();
+  ws.send(JSON.stringify({ action: 'scroll', ...payload }));
+}
+
+function scheduleScrollSync() {
+  if (Date.now() < suppressScrollSyncUntil) return;
+  const now = Date.now();
+  if (now - lastScrollSentAt >= 50) {
+    lastScrollSentAt = now;
+    sendScrollSync();
+  }
+  if (scrollSyncTimer) clearTimeout(scrollSyncTimer);
+  scrollSyncTimer = setTimeout(() => {
+    lastScrollSentAt = Date.now();
+    sendScrollSync();
+  }, 70);
+}
+
+$('chatContainer')?.addEventListener('scroll', scheduleScrollSync, { passive: true });
 
 function applyFontSize() {
   fontSize = Math.max(12, Math.min(24, fontSize));
@@ -535,17 +583,30 @@ function toggleAutoScroll() {
   btn.classList.toggle('on', autoJump);
 }
 
-function scrollToBottom(smooth = false) {
+function scrollToBottom(smooth = false, fromUser = false) {
   const c = $('chatContainer');
   if (!c) return;
+  if (!fromUser) suppressScrollSyncUntil = Date.now() + 250;
   c.scrollTo({ top: c.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+  if (fromUser) {
+    sendScrollSync({ ratio: 1, pairIndex: -1, pairRatio: 0 });
+  }
 }
 
 function scrollToLatestQuestion() {
   const c = $('chatContainer');
-  const pairs = c.querySelectorAll('.chat-pair');
+  const pairs = Array.from(c.querySelectorAll('.chat-pair'));
   const last = pairs[pairs.length - 1];
-  if (last) c.scrollTo({ top: Math.max(0, last.offsetTop - 8), behavior: 'smooth' });
+  if (last) {
+    const targetTop = Math.max(0, last.offsetTop - c.offsetTop - 8);
+    const maxScroll = Math.max(1, c.scrollHeight - c.clientHeight);
+    c.scrollTo({ top: targetTop, behavior: 'smooth' });
+    sendScrollSync({
+      ratio: Math.max(0, Math.min(1, targetTop / maxScroll)),
+      pairIndex: pairs.length - 1,
+      pairRatio: 0
+    });
+  }
 }
 
 function updatePendingBanner(text) {
@@ -671,6 +732,7 @@ function createOrUpdatePair(pairData, jumpOnCreate = true) {
     }
 
     if (jumpOnCreate && autoJump) {
+      suppressScrollSyncUntil = Date.now() + 250;
       $('chatContainer').scrollTo({ top: Math.max(0, wrapper.offsetTop - 8), behavior: 'smooth' });
     }
   } else {
