@@ -33,7 +33,7 @@ const { app, BrowserWindow, ipcMain, globalShortcut, screen, shell, dialog, sess
 const path = require('path');
 const fs = require('fs');
 const { createMobileMirror } = require('./mobileServer');
-const { buildSessionReportText, buildSessionReportHtmlAsync } = require('./sessionExport');
+const { buildSessionReportText, buildSessionReportHtmlAsync, buildSessionName, buildSessionExportFilename } = require('./sessionExport');
 
 let appSuspensionBlockerId = null;
 
@@ -1258,12 +1258,22 @@ ipcMain.on('save-session', (_, sessionData) => {
         };
       })
     : [];
-  const normalized = { ...sessionData, qa: safeQa };
-  const existingIdx = normalized.id ? sessions.findIndex(s => s.id === normalized.id) : -1;
+  const existingIdx = sessionData.id ? sessions.findIndex(s => s.id === sessionData.id) : -1;
+  const existing = existingIdx >= 0 ? sessions[existingIdx] : null;
+  const cleanDate = sessionData.date || (existing && existing.date) || new Date().toISOString();
+  const cleanCompany = String(sessionData.company ?? (existing && existing.company) ?? '').trim().slice(0, 120);
+  const cleanName = String(sessionData.name || '').trim().slice(0, 180) || buildSessionName(cleanCompany, cleanDate);
+  const normalized = {
+    ...sessionData,
+    date: cleanDate,
+    company: cleanCompany,
+    name: cleanName,
+    qa: safeQa
+  };
   if (existingIdx >= 0) {
-    sessions[existingIdx] = { ...sessions[existingIdx], ...normalized };
+    sessions[existingIdx] = { ...existing, ...normalized };
   } else {
-    sessions.unshift({ ...normalized, id: normalized.id || Date.now(), date: normalized.date || new Date().toISOString() });
+    sessions.unshift({ ...normalized, id: normalized.id || Date.now() });
     if (sessions.length > MAX_SAVED_SESSIONS) sessions.length = MAX_SAVED_SESSIONS;
   }
   saveSessions(sessions);
@@ -1364,11 +1374,11 @@ ipcMain.handle('get-displays', () =>
 );
 
 ipcMain.handle('export-session-pdf', async (_, session) => {
-  const dateTag = new Date().toLocaleDateString('en-GB').replace(/\//g, '-');
+  const defaultBase = buildSessionExportFilename(session);
   const parentWin = controlWin && !controlWin.isDestroyed() ? controlWin : undefined;
   const { canceled, filePath } = await dialog.showSaveDialog(parentWin, {
     title: 'Export Interview Session as PDF',
-    defaultPath: `InterviewAI-Session-${dateTag}.pdf`,
+    defaultPath: `${defaultBase}.pdf`,
     filters: [
       { name: 'PDF Document', extensions: ['pdf'] },
       { name: 'Text File', extensions: ['txt'] }

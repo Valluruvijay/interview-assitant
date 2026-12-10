@@ -47,13 +47,84 @@ function computeItemDuration(item, lastTimeMs) {
   return { duration, nextLastTimeMs };
 }
 
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/**
+ * Extract normalized date/time parts for consistent session naming and filenames.
+ * @param {string|number|Date} dateVal
+ * @returns {{dayName: string, dayNum: string, monthName: string, year: number, hour12: number, mins: string, ampm: string}}
+ */
+function getSessionDateParts(dateVal) {
+  const parsed = dateVal ? new Date(dateVal) : new Date();
+  const d = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+  const rawHours = d.getHours();
+  return {
+    dayName: WEEKDAYS[d.getDay()],
+    dayNum: String(d.getDate()).padStart(2, '0'),
+    monthName: MONTHS[d.getMonth()],
+    year: d.getFullYear(),
+    hour12: rawHours % 12 || 12,
+    mins: String(d.getMinutes()).padStart(2, '0'),
+    ampm: rawHours >= 12 ? 'PM' : 'AM'
+  };
+}
+
+/**
+ * Format a timestamp cleanly with weekday, date, and 12-hour time.
+ * @param {string|number|Date} dateVal
+ * @returns {string}
+ */
+function formatSessionDayTime(dateVal) {
+  const { dayName, dayNum, monthName, year, hour12, mins, ampm } = getSessionDateParts(dateVal);
+  return `${dayName}, ${dayNum} ${monthName} ${year} · ${hour12}:${mins} ${ampm}`;
+}
+
+/**
+ * Build a session display name using optional company + day + timing.
+ * @param {Object|string} sessionOrCompany
+ * @param {string|number|Date} [dateVal]
+ * @returns {string}
+ */
+function buildSessionName(sessionOrCompany, dateVal) {
+  let company = '';
+  let date = dateVal;
+  if (sessionOrCompany && typeof sessionOrCompany === 'object' && !(sessionOrCompany instanceof Date)) {
+    company = String(sessionOrCompany.company || '').trim();
+    date = sessionOrCompany.date;
+  } else {
+    company = String(sessionOrCompany || '').trim();
+  }
+  const dayTime = formatSessionDayTime(date);
+  return company ? `${company} · ${dayTime}` : dayTime;
+}
+
+/**
+ * Build a filesystem-safe default export base filename for a session.
+ * @param {Object} session
+ * @returns {string}
+ */
+function buildSessionExportFilename(session) {
+  const s = session || {};
+  const company = String(s.company || '').trim();
+  const { dayName, dayNum, monthName, year, hour12, mins, ampm } = getSessionDateParts(s.date);
+  const safePrefix = (company || 'Interview-Session')
+    .replace(/[<>:"/\\|?*\x00-\x1f]+/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 50) || 'Interview-Session';
+  return `${safePrefix}-${dayName}-${dayNum}-${monthName}-${year}-${hour12}-${mins}${ampm}`;
+}
+
 function buildSessionReportText(session) {
   const s = session || {};
   const items = Array.isArray(s.qa) ? s.qa : [];
-  let content = 'InterviewAI Pro — Session Report\n';
-  content += `Date: ${s.date ? new Date(s.date).toLocaleString() : new Date().toLocaleString()}\n`;
+  const sessionTitle = s.name ? String(s.name) : buildSessionName(s);
+  let content = `InterviewAI Pro — ${sessionTitle}\n`;
+  content += `Date: ${formatSessionDayTime(s.date)}\n`;
   content += `Role: ${s.role || 'General'}\n`;
-  content += `Company: ${s.company || 'N/A'}\n\n${'='.repeat(60)}\n\n`;
+  content += `Company: ${s.company ? String(s.company).trim() : 'N/A'}\n\n${'='.repeat(60)}\n\n`;
 
   let lastTime = null;
   items.forEach((item, i) => {
@@ -100,9 +171,10 @@ function buildSessionItemCard(item, index, qCounter, duration, shotBlocksHtml) {
 function wrapSessionDocument(session, blocksHtml) {
   const s = session || {};
   const items = Array.isArray(s.qa) ? s.qa : [];
-  const dateStr = s.date ? new Date(s.date).toLocaleString() : new Date().toLocaleString();
+  const dateStr = formatSessionDayTime(s.date);
   const roleStr = escapeHtml(s.role || 'General');
-  const companyStr = escapeHtml(s.company || 'N/A');
+  const companyStr = escapeHtml(s.company ? String(s.company).trim() : 'N/A');
+  const titleStr = escapeHtml(s.name ? String(s.name) : buildSessionName(s));
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -314,7 +386,7 @@ function wrapSessionDocument(session, blocksHtml) {
 </head>
 <body>
   <div class="header">
-    <h1>InterviewAI Pro — Session Report</h1>
+    <h1>InterviewAI Pro — ${titleStr}</h1>
     <div class="meta">
       <span><strong>Date:</strong> ${escapeHtml(dateStr)}</span>
       <span><strong>Role:</strong> ${roleStr}</span>
@@ -396,4 +468,11 @@ async function buildSessionReportHtmlAsync(session) {
   return wrapSessionDocument(s, blocks.join('\n'));
 }
 
-module.exports = { buildSessionReportText, buildSessionReportHtml, buildSessionReportHtmlAsync };
+module.exports = {
+  buildSessionReportText,
+  buildSessionReportHtml,
+  buildSessionReportHtmlAsync,
+  formatSessionDayTime,
+  buildSessionName,
+  buildSessionExportFilename
+};

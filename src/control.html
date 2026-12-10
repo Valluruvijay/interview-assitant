@@ -22,10 +22,16 @@ html, body{font-family:'Segoe UI',sans-serif;background:var(--bg) !important;bac
 .tb-btn svg{pointer-events:none !important;}
 .tb-btn:hover{background:var(--bg3);color:var(--text);border-color:var(--border2);}
 .tb-btn.close:hover{background:rgba(240,149,149,0.2);color:var(--danger);border-color:rgba(240,149,149,0.4);}
-.tabs{display:flex;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;}
-.tab{padding:9px 16px;font-size:12px;color:var(--text2);cursor:pointer;border-bottom:2px solid transparent;transition:all 0.15s;white-space:nowrap;}
+.tabs{display:flex;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;overflow-x:auto;scrollbar-width:none;}
+.tabs::-webkit-scrollbar{display:none;}
+.tab{flex:1;min-width:max-content;text-align:center;padding:9px 6px;font-size:11.5px;color:var(--text2);cursor:pointer;border-bottom:2px solid transparent;transition:all 0.15s;white-space:nowrap;}
 .tab.active{color:var(--accent);border-bottom-color:var(--accent);}
 .tab:hover:not(.active){color:var(--text);}
+.live-model-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin-bottom:12px;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;cursor:pointer;transition:border-color 0.15s,background 0.15s;}
+.live-model-bar:hover{border-color:var(--accent);background:var(--bg3);}
+.live-model-bar-text{font-size:11px;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.live-model-bar-text strong{color:var(--text);font-weight:600;}
+.live-model-bar-link{font-size:10px;font-weight:600;color:var(--accent);white-space:nowrap;}
 .panels{flex:1;overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--bg3) transparent;position:relative;}
 .panel{display:none;padding:14px;}
 .panel.active{display:block;}
@@ -112,8 +118,9 @@ input[type=range]{flex:1;accent-color:var(--accent);height:4px;}
 .session-list{display:flex;flex-direction:column;gap:6px;max-height:300px;overflow-y:auto;}
 .session-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:10px 12px;cursor:pointer;transition:border 0.15s;}
 .session-card:hover{border-color:var(--border2);}
+.stitle{font-size:12.5px;font-weight:600;color:var(--text);margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .sdate{font-size:11px;color:var(--text3);margin-bottom:3px;}
-.smeta{font-size:12px;color:var(--text2);}
+.smeta{font-size:11px;color:var(--text2);}
 .scount{font-size:11px;color:var(--accent);}
 .kbd-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
 .kbd-item{display:flex;align-items:center;gap:6px;}
@@ -214,10 +221,11 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
   })();
 </script>
 <div class="tabs">
-  <div class="tab active" onclick="switchTab('live',this)">🎤 Live</div>
-  <div class="tab" onclick="switchTab('setup',this)">🛠 Setup</div>
-  <div class="tab" onclick="switchTab('settings',this)">⚙ Settings</div>
-  <div class="tab" onclick="switchTab('sessions',this)">📋 Sessions</div>
+  <div class="tab active" data-tab="live" onclick="switchTab('live',this)">🎤 Live</div>
+  <div class="tab" data-tab="models" onclick="switchTab('models',this)">🤖 AI Models</div>
+  <div class="tab" data-tab="setup" onclick="switchTab('setup',this)">🛠 Setup</div>
+  <div class="tab" data-tab="settings" onclick="switchTab('settings',this)">⚙ Settings</div>
+  <div class="tab" data-tab="sessions" onclick="switchTab('sessions',this)">📋 Sessions</div>
 </div>
 
 <div class="panels">
@@ -234,7 +242,7 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
     <div class="sec">
       <div class="lbl">Interview Role</div>
       <div style="display:flex;gap:8px;">
-        <select id="roleSelect" onchange="handleRoleChange()" style="flex:1;">
+        <select id="roleSelect" onchange="handleRoleChange(true)" style="flex:1;">
           <option value="Software Engineer">Software Engineer</option>
           <option value="Frontend Developer">Frontend Developer</option>
           <option value="Backend Developer">Backend Developer</option>
@@ -251,12 +259,15 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
           <option value="ServiceNow Developer">ServiceNow Developer</option>
           <option value="Other">Other (Custom Role)...</option>
         </select>
-        <input type="text" id="customRoleInput" placeholder="Enter custom role..." style="display:none;flex:1;" />
+        <input type="text" id="customRoleInput" placeholder="Enter custom role..." style="display:none;flex:1;" oninput="currentRole = this.value.trim() || 'General Candidate'; cachedSessionSystemPrompt = null; chatgptPromptApproved = false;" />
       </div>
     </div>
 
     <div class="sec">
-      <div class="lbl">Technologies & Tools</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;">
+        <div class="lbl" style="margin:0;">Technologies &amp; Tools</div>
+        <button type="button" id="clearTechsBtn" class="btn-sm" style="display:none;padding:2px 8px;font-size:10px;" onclick="clearSelectedTechs()">Clear All</button>
+      </div>
       <div class="tech-container">
         <div class="tech-selected-area" id="techSelectedArea"></div>
         <div style="display:flex;gap:6px;">
@@ -267,28 +278,6 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
           <!-- Populated by JS -->
         </div>
       </div>
-    </div>
-
-    <div class="sec">
-      <div class="lbl">Job Description</div>
-      <textarea id="jdText" rows="4" placeholder="Paste the complete Job Description here... AI will automatically extract responsibilities, required skills, and keywords."></textarea>
-    </div>
-
-    <!-- RESUME SECTION -->
-    <div class="sec">
-      <div class="lbl" style="display:flex;align-items:center;gap:6px;">
-        <span>📄</span> Candidate Resume / CV
-      </div>
-      <div class="upload-drop" id="resumeDrop" onclick="$('resumeFile').click()">
-        <span style="font-size:16px;display:block;margin-bottom:3px;">📎</span>
-        Drop your Resume / CV (PDF, DOCX, TXT) here or click to attach
-      </div>
-      <input type="file" id="resumeFile"
-        accept=".pdf,.doc,.docx,.txt,.md,.markdown"
-        style="display:none" onchange="handleResumeFile(this.files)" />
-      <div class="progress" id="resumeUploadProgress"><div class="progress-fill" id="resumeUploadProgressFill"></div></div>
-      <div class="file-list" id="resumeFileList"></div>
-      <div class="hint" id="resumeHint">Your resume is used for personal introductions, project stories, and career background.</div>
     </div>
 
     <!-- REFERENCE MATERIALS SECTION -->
@@ -310,7 +299,7 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
 
     <div class="sec">
       <div class="lbl">Speaking Style / Interview Accent</div>
-      <select id="speakingStyleSelect">
+      <select id="speakingStyleSelect" onchange="handleSpeakingStyleChange()">
         <option value="Professional Indian English (Default)">Professional Indian English (Default)</option>
         <option value="Desi Indian English">Desi Indian English</option>
         <option value="Neutral International English">Neutral International English</option>
@@ -331,144 +320,55 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
   <!-- LIVE TAB -->
   <div class="panel active" id="panel-live">
 
-
-
-    <div class="sec">
-      <div class="lbl">AI Interviewer Model</div>
-      <div style="display:flex; gap:10px;">
-        <select id="aiProviderSelect" style="flex:1;" onchange="handleAiProviderChange()">
-          <option value="cerebras">Cerebras Cloud</option>
-          <option value="gemini">Google Gemini</option>
-          <option value="gemini2">Google Gemini 2</option>
-          <option value="groq">Groq</option>
-          <option value="chatgpt">ChatGPT (OpenAI)</option>
-          <option value="deepseek">DeepSeek</option>
-          <option value="sarvam">Sarvam AI (India)</option>
-        </select>
-        <select id="aiModelSelect" style="flex:1;" onchange="saveAiModel()">
-          <!-- Populated dynamically -->
-        </select>
-      </div>
-      <div style="margin-top:10px;">
-        <input type="password" id="apiKey" style="width:100%;" placeholder="Enter API Key..." oninput="saveApiKey()" />
-        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-top:4px;">
-          <div class="hint" id="apiKeyHint">API Key hint</div>
-          <button id="editChatgptPromptBtn" class="btn-sm" style="display:none; padding:3px 8px; font-size:10px;" onclick="showChatGPTPromptPreview(true)">⚙️ Edit Prompt</button>
-        </div>
-
-        <!-- Model Tuning & Reasoning Panel -->
-        <div id="modelTuningContainer" style="margin-top:10px; padding:9px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:6px;">
-          <!-- Universal AI Reasoning Effort Mode (Option A vs Option B for ChatGPT, Gemini, DeepSeek) -->
-          <div id="modelReasoningRow" style="display:none; margin-bottom:8px;">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-              <span id="modelReasoningLabel" style="font-size:11px; font-weight:600; color:var(--text2);">AI Reasoning Mode</span>
-              <span id="modelReasoningDesc" style="font-size:10px; font-weight:600; color:var(--accent);">⚡ Option A: Custom Temp (Zero Delay)</span>
-            </div>
-            <select id="modelReasoningSelect" style="width:100%; padding:4px 6px; font-size:11px; background:var(--bg2); color:var(--text); border:1px solid var(--border); border-radius:4px;" onchange="handleModelReasoningChange()">
-              <option value="none">⚡ Option A: Fast Mode (Reasoning OFF — Allows Custom Temp)</option>
-              <option value="low">🧠 Option B: Reasoning ON — Low Effort (Fastest Thinking)</option>
-              <option value="medium">🧠 Option B: Reasoning ON — Medium Effort (Balanced)</option>
-              <option value="high">🧠 Option B: Reasoning ON — High Effort (Deep Thinking)</option>
-              <option value="xhigh">🧠 Option B: Reasoning ON — Extra High / Max Reasoning</option>
-            </select>
-          </div>
-
-          <!-- Model Temperature Slider -->
-          <div id="temperatureRow">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-              <span style="font-size:11px; font-weight:600; color:var(--text2);">Temperature</span>
-              <span id="tempValueBadge" style="font-size:11px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 6px; border-radius:4px;">0.30</span>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-              <span style="font-size:10px; color:var(--text3);">0.0 (Strict)</span>
-              <input type="range" id="temperatureSlider" min="0" max="1.5" step="0.05" value="0.30" style="flex:1; cursor:pointer;" oninput="handleTemperatureChange(this.value)" />
-              <span style="font-size:10px; color:var(--text3);">1.5 (Creative)</span>
-            </div>
-            <div id="tempHintText" style="font-size:10px; color:var(--text3); margin-top:4px; line-height:1.3;">
-              DeepSeek 4.1 Flash (1017): Supports 0.0 to 2.0. Recommended 0.30 for deterministic Apex code.
-            </div>
-          </div>
-
-          <!-- DeepSeek Web Search & Fetch (Live Docs) -->
-          <div id="deepseekWebSearchRow" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:none;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span style="font-size:11px; font-weight:600; color:var(--text2);">🌐 Live Web Search & Fetch</span>
-                <span id="deepseekWebBadge" style="font-size:9px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 5px; border-radius:3px;">ACTIVE</span>
-              </div>
-              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text1);">
-                <input type="checkbox" id="deepseekWebSearchToggle" style="accent-color:var(--accent); width:14px; height:14px;" onchange="handleDeepseekWebSearchToggle(this.checked)" checked>
-                <span>Enable</span>
-              </label>
-            </div>
-            <div style="font-size:10px; color:var(--text3); margin-top:3px; line-height:1.3;">
-              Auto-queries DeepSeek's native Search API (<code style="color:var(--accent);">/tools/search</code>) & Fetch API (<code style="color:var(--accent);">/tools/fetch</code>) for live technical docs and release updates.
-            </div>
-            <div style="margin-top:6px; display:flex; gap:6px;">
-              <button type="button" class="btn-sm" style="font-size:10px; padding:3px 8px;" onclick="openDeepseekWebSearchModal()">🔍 Test Search / Fetch</button>
-            </div>
-          </div>
-
-          <!-- OpenAI Responses API -->
-          <div id="chatgptResponsesRow" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:none;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span style="font-size:11px; font-weight:600; color:var(--text2);">🧩 OpenAI Responses API</span>
-                <span id="chatgptResponsesBadge" style="font-size:9px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 5px; border-radius:3px;">ACTIVE</span>
-              </div>
-              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text1);">
-                <input type="checkbox" id="chatgptResponsesToggle" style="accent-color:var(--accent); width:14px; height:14px;" onchange="handleChatgptResponsesToggle(this.checked)" checked>
-                <span>Enable</span>
-              </label>
-            </div>
-            <div style="font-size:10px; color:var(--text3); margin-top:3px; line-height:1.3;">
-              Routes ChatGPT through <code style="color:var(--accent);">/v1/responses</code> instead of <code style="color:var(--accent);">/v1/chat/completions</code>.
-            </div>
-          </div>
-
-          <!-- OpenAI Fast Service Tier (service_tier: "fast") -->
-          <div id="chatgptFastTierRow" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:none;">
-            <div style="display:flex; justify-content:space-between; align-items:center;">
-              <div style="display:flex; align-items:center; gap:6px;">
-                <span style="font-size:11px; font-weight:600; color:var(--text2);">⚡ OpenAI Fast Mode (Service Tier)</span>
-                <span id="chatgptFastTierBadge" style="font-size:9px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 5px; border-radius:3px;">FAST</span>
-              </div>
-              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text1);">
-                <input type="checkbox" id="chatgptFastTierToggle" style="accent-color:var(--accent); width:14px; height:14px;" onchange="handleChatgptFastTierToggle(this.checked)" checked>
-                <span>Enable</span>
-              </label>
-            </div>
-            <div style="font-size:10px; color:var(--text3); margin-top:3px; line-height:1.3;">
-              Sends <code style="color:var(--accent);">service_tier: "fast"</code> on GPT-6 Luna for up to 2.5x lower latency (Fast pricing tier).
-            </div>
-          </div>
-        </div>
-      </div>
+    <div class="live-model-bar" id="liveModelSummaryBar" onclick="switchTab('models')" title="Open AI Models &amp; Speech-to-Text settings">
+      <div class="live-model-bar-text">🤖 <strong id="liveActiveModelText">Loading…</strong> · 🎙 <span id="liveActiveSttText">Deepgram Nova-3</span></div>
+      <span class="live-model-bar-link">AI Models ↗</span>
     </div>
 
     <div class="sec">
-      <div class="lbl">Speech-to-Text Engine</div>
-      <div style="display:flex; gap:10px; margin-bottom:8px;">
-        <select id="sttEngineSelect" style="flex:1; padding:6px; font-size:12px; font-weight:600;" onchange="handleSttEngineChange()">
-          <option value="gemini38">Gemini 3.8 Live (Google Key)</option>
-          <option value="gemini">Gemini 3.5 Transcribe Live (Google Key)</option>
-          <option value="deepgram">Deepgram Nova-3</option>
-        </select>
+      <div class="lbl">Company Name <span style="text-transform:none;font-weight:400;color:var(--text3);">(Optional)</span></div>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <input type="text" id="companyNameInput" placeholder="e.g. TCS, Accenture, Google (optional)..." oninput="handleCompanyNameChange()" />
+        <button type="button" id="clearCompanyBtn" class="btn-sm" style="display:none;padding:7px 9px;" onclick="clearCompanyName()" title="Clear company name">✕</button>
       </div>
-
-      <div id="geminiSttRow" style="display:flex; align-items:center; gap:10px;">
-        <div style="font-size:12px; font-weight:600; color:var(--accent); min-width:80px;">Google Key</div>
-        <div id="geminiSttKeyAutoMsg" style="flex:1; font-size:11px; color:var(--text2); display:none; background:rgba(29,158,117,0.1); padding:6px 10px; border-radius:6px; border:1px solid rgba(29,158,117,0.2);">✓ Using Google key from AI Model above</div>
-        <input type="password" id="geminiSttApiKey" style="flex:1;" placeholder="Enter Google AI Studio Key (or uses Gemini key)..." oninput="saveS({geminiSttApiKey: this.value})" />
-      </div>
-
-      <div id="deepgramSttRow" style="display:none; align-items:center; gap:10px;">
-        <div style="font-size:12px; font-weight:600; color:var(--accent); min-width:80px;">Deepgram</div>
-        <input type="password" id="deepgramApiKey" style="flex:1;" placeholder="Enter Deepgram API Key..." oninput="saveS({deepgramApiKey: this.value})" />
-      </div>
-
-      <div class="hint" id="sttEngineHint" style="margin-top:4px;">Gemini 3.5 Transcribe Live provides continuous streaming STT with smart formatting and filler-word removal using your Google AI Studio key.</div>
+      <div class="hint" id="sessionNamePreviewHint">Session name updates automatically with day &amp; time.</div>
     </div>
+
+    <!-- RESUME SECTION -->
+    <div class="sec">
+      <div class="lbl" style="display:flex;align-items:center;gap:6px;">
+        <span>📄</span> Candidate Resume / CV
+      </div>
+      <div class="upload-drop" id="resumeDrop" onclick="$('resumeFile').click()" style="padding:9px 10px;">
+        <span style="font-size:15px;display:block;margin-bottom:2px;">📎</span>
+        Drop your Resume / CV (PDF, DOCX, TXT) here or click to attach
+      </div>
+      <input type="file" id="resumeFile"
+        accept=".pdf,.doc,.docx,.txt,.md,.markdown"
+        style="display:none" onchange="handleResumeFile(this.files)" />
+      <div class="progress" id="resumeUploadProgress"><div class="progress-fill" id="resumeUploadProgressFill"></div></div>
+      <div class="file-list" id="resumeFileList"></div>
+      <div class="hint" id="resumeHint">Your resume is used for personal introductions, project stories, and career background.</div>
+    </div>
+
+    <div class="sec">
+      <div class="lbl">Job Description (JD)</div>
+      <textarea id="jdText" rows="3" placeholder="Paste the Job Description here... AI will automatically tailor answers to required skills and responsibilities." oninput="handleJdInput()"></textarea>
+    </div>
+
+    <div class="sec">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+        <div class="lbl" style="margin:0;">System Prompt</div>
+        <span id="livePromptStatusBadge" style="font-size:10px;font-weight:600;color:var(--accent);">Default Prompt</span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button type="button" id="liveEditPromptBtn" class="btn-sm" style="flex:1;padding:8px 10px;font-size:12px;" onclick="showChatGPTPromptPreview(true)">⚙️ View / Edit Prompt</button>
+        <button type="button" id="liveResetPromptBtn" class="btn-sm" style="display:none;padding:8px 10px;font-size:11px;color:var(--warning);" onclick="resetCustomPromptQuick()" title="Reset custom prompt back to default">↺ Reset</button>
+      </div>
+      <div class="hint" id="livePromptHint">Customize AI instructions, persona, or output format for this session.</div>
+    </div>
+
+    <div class="divider"></div>
 
     <div class="sec">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;">
@@ -562,6 +462,148 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
       <div class="usage-bar"><div class="usage-fill" id="usageFill" style="width:0%"></div></div>
     </div>
 
+  </div>
+
+  <!-- AI MODELS & STT TAB -->
+  <div class="panel" id="panel-models">
+    <div class="sec">
+      <div class="lbl">AI Interviewer Model</div>
+      <div style="display:flex; gap:10px;">
+        <select id="aiProviderSelect" style="flex:1;" onchange="handleAiProviderChange()">
+          <option value="cerebras">Cerebras Cloud</option>
+          <option value="gemini">Google Gemini</option>
+          <option value="gemini2">Google Gemini 2</option>
+          <option value="groq">Groq</option>
+          <option value="chatgpt">ChatGPT (OpenAI)</option>
+          <option value="deepseek">DeepSeek</option>
+          <option value="sarvam">Sarvam AI (India)</option>
+        </select>
+        <select id="aiModelSelect" style="flex:1;" onchange="saveAiModel()">
+          <!-- Populated dynamically -->
+        </select>
+      </div>
+      <div style="margin-top:10px;">
+        <input type="password" id="apiKey" style="width:100%;" placeholder="Enter API Key..." oninput="saveApiKey()" />
+        <div style="display:flex; justify-content:space-between; align-items:flex-start; margin-top:4px;">
+          <div class="hint" id="apiKeyHint">API Key hint</div>
+          <button id="editChatgptPromptBtn" class="btn-sm" style="display:none; padding:3px 8px; font-size:10px;" onclick="showChatGPTPromptPreview(true)">⚙️ Edit Prompt</button>
+        </div>
+
+        <!-- Model Tuning & Reasoning Panel -->
+        <div id="modelTuningContainer" style="margin-top:10px; padding:9px 12px; background:rgba(255,255,255,0.03); border:1px solid var(--border); border-radius:6px;">
+          <!-- Universal AI Reasoning Effort Mode (Option A vs Option B for ChatGPT, Gemini, DeepSeek) -->
+          <div id="modelReasoningRow" style="display:none; margin-bottom:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+              <span id="modelReasoningLabel" style="font-size:11px; font-weight:600; color:var(--text2);">AI Reasoning Mode</span>
+              <span id="modelReasoningDesc" style="font-size:10px; font-weight:600; color:var(--accent);">⚡ Option A: Custom Temp (Zero Delay)</span>
+            </div>
+            <select id="modelReasoningSelect" style="width:100%; padding:4px 6px; font-size:11px; background:var(--bg2); color:var(--text); border:1px solid var(--border); border-radius:4px;" onchange="handleModelReasoningChange()">
+              <option value="none">⚡ Option A: Fast Mode (Reasoning OFF — Allows Custom Temp)</option>
+              <option value="low">🧠 Option B: Reasoning ON — Low Effort (Fastest Thinking)</option>
+              <option value="medium">🧠 Option B: Reasoning ON — Medium Effort (Balanced)</option>
+              <option value="high">🧠 Option B: Reasoning ON — High Effort (Deep Thinking)</option>
+              <option value="xhigh">🧠 Option B: Reasoning ON — Extra High / Max Reasoning</option>
+            </select>
+          </div>
+
+          <!-- Model Temperature Slider -->
+          <div id="temperatureRow">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+              <span style="font-size:11px; font-weight:600; color:var(--text2);">Temperature</span>
+              <span id="tempValueBadge" style="font-size:11px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 6px; border-radius:4px;">0.30</span>
+            </div>
+            <div style="display:flex; align-items:center; gap:8px;">
+              <span style="font-size:10px; color:var(--text3);">0.0 (Strict)</span>
+              <input type="range" id="temperatureSlider" min="0" max="1.5" step="0.05" value="0.30" style="flex:1; cursor:pointer;" oninput="handleTemperatureChange(this.value)" />
+              <span style="font-size:10px; color:var(--text3);">1.5 (Creative)</span>
+            </div>
+            <div id="tempHintText" style="font-size:10px; color:var(--text3); margin-top:4px; line-height:1.3;">
+              DeepSeek 4.1 Flash (1017): Supports 0.0 to 2.0. Recommended 0.30 for strict, deterministic technical answers and code.
+            </div>
+          </div>
+
+          <!-- DeepSeek Web Search & Fetch (Live Docs) -->
+          <div id="deepseekWebSearchRow" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="font-size:11px; font-weight:600; color:var(--text2);">🌐 Live Web Search & Fetch</span>
+                <span id="deepseekWebBadge" style="font-size:9px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 5px; border-radius:3px;">ACTIVE</span>
+              </div>
+              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text1);">
+                <input type="checkbox" id="deepseekWebSearchToggle" style="accent-color:var(--accent); width:14px; height:14px;" onchange="handleDeepseekWebSearchToggle(this.checked)" checked>
+                <span>Enable</span>
+              </label>
+            </div>
+            <div style="font-size:10px; color:var(--text3); margin-top:3px; line-height:1.3;">
+              Auto-queries DeepSeek's native Search API (<code style="color:var(--accent);">/tools/search</code>) & Fetch API (<code style="color:var(--accent);">/tools/fetch</code>) for live technical docs and release updates.
+            </div>
+            <div style="margin-top:6px; display:flex; gap:6px;">
+              <button type="button" class="btn-sm" style="font-size:10px; padding:3px 8px;" onclick="openDeepseekWebSearchModal()">🔍 Test Search / Fetch</button>
+            </div>
+          </div>
+
+          <!-- OpenAI Responses API -->
+          <div id="chatgptResponsesRow" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="font-size:11px; font-weight:600; color:var(--text2);">🧩 OpenAI Responses API</span>
+                <span id="chatgptResponsesBadge" style="font-size:9px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 5px; border-radius:3px;">ACTIVE</span>
+              </div>
+              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text1);">
+                <input type="checkbox" id="chatgptResponsesToggle" style="accent-color:var(--accent); width:14px; height:14px;" onchange="handleChatgptResponsesToggle(this.checked)" checked>
+                <span>Enable</span>
+              </label>
+            </div>
+            <div style="font-size:10px; color:var(--text3); margin-top:3px; line-height:1.3;">
+              Routes ChatGPT through <code style="color:var(--accent);">/v1/responses</code> instead of <code style="color:var(--accent);">/v1/chat/completions</code>.
+            </div>
+          </div>
+
+          <!-- OpenAI Fast Service Tier (service_tier: "fast") -->
+          <div id="chatgptFastTierRow" style="margin-top:10px; padding-top:8px; border-top:1px solid var(--border); display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span style="font-size:11px; font-weight:600; color:var(--text2);">⚡ OpenAI Fast Mode (Service Tier)</span>
+                <span id="chatgptFastTierBadge" style="font-size:9px; font-weight:700; color:var(--accent); background:rgba(0,200,150,0.12); padding:1px 5px; border-radius:3px;">FAST</span>
+              </div>
+              <label style="cursor:pointer; display:flex; align-items:center; gap:6px; font-size:11px; color:var(--text1);">
+                <input type="checkbox" id="chatgptFastTierToggle" style="accent-color:var(--accent); width:14px; height:14px;" onchange="handleChatgptFastTierToggle(this.checked)" checked>
+                <span>Enable</span>
+              </label>
+            </div>
+            <div style="font-size:10px; color:var(--text3); margin-top:3px; line-height:1.3;">
+              Sends <code style="color:var(--accent);">service_tier: "fast"</code> on GPT-6 Luna for up to 2.5x lower latency (Fast pricing tier).
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="divider"></div>
+
+    <div class="sec">
+      <div class="lbl">Speech-to-Text Engine (STT)</div>
+      <div style="display:flex; gap:10px; margin-bottom:8px;">
+        <select id="sttEngineSelect" style="flex:1; padding:6px; font-size:12px; font-weight:600;" onchange="handleSttEngineChange()">
+          <option value="gemini38">Gemini 3.8 Live (Google Key)</option>
+          <option value="gemini">Gemini 3.5 Transcribe Live (Google Key)</option>
+          <option value="deepgram">Deepgram Nova-3</option>
+        </select>
+      </div>
+
+      <div id="geminiSttRow" style="display:flex; align-items:center; gap:10px;">
+        <div style="font-size:12px; font-weight:600; color:var(--accent); min-width:80px;">Google Key</div>
+        <div id="geminiSttKeyAutoMsg" style="flex:1; font-size:11px; color:var(--text2); display:none; background:rgba(29,158,117,0.1); padding:6px 10px; border-radius:6px; border:1px solid rgba(29,158,117,0.2);">✓ Using Google key from AI Model above</div>
+        <input type="password" id="geminiSttApiKey" style="flex:1;" placeholder="Enter Google AI Studio Key (or uses Gemini key)..." oninput="saveS({geminiSttApiKey: this.value})" />
+      </div>
+
+      <div id="deepgramSttRow" style="display:none; align-items:center; gap:10px;">
+        <div style="font-size:12px; font-weight:600; color:var(--accent); min-width:80px;">Deepgram</div>
+        <input type="password" id="deepgramApiKey" style="flex:1;" placeholder="Enter Deepgram API Key..." oninput="saveS({deepgramApiKey: this.value})" />
+      </div>
+
+      <div class="hint" id="sttEngineHint" style="margin-top:4px;">Gemini 3.5 Transcribe Live provides continuous streaming STT with smart formatting and filler-word removal using your Google AI Studio key.</div>
+    </div>
   </div>
 
   <!-- SETTINGS TAB -->
@@ -686,6 +728,7 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
 <script>
 
 const { ipcRenderer } = require('electron');
+const { buildSessionName } = require('./sessionExport');
 
 function minimizeControl() {
   ipcRenderer.send('minimize-control');
@@ -738,9 +781,10 @@ let chatgptPromptResolver = null;
 
 // ADVANCED CONFIG STATE
 let currentRole = 'Software Engineer';
-let selectedTechs = new Set(["Salesforce", "Apex", "Lightning Web Components (LWC)", "SOQL", "SOSL", "Flow", "Experience Cloud", "Service Cloud", "Sales Cloud", "Marketing Cloud"]);
+let selectedTechs = new Set();
 let speakingStyle = 'Professional Indian English (Default)';
 let jdTextData = '';
+let currentCompany = '';
 
 // Provider config map
 const PROVIDERS = {
@@ -844,6 +888,8 @@ function renderTechGrid(filter = '') {
 
 function renderSelectedTechs() {
   const area = $('techSelectedArea');
+  const clearBtn = $('clearTechsBtn');
+  if (clearBtn) clearBtn.style.display = selectedTechs.size ? 'inline-block' : 'none';
   if (selectedTechs.size === 0) {
     area.innerHTML = '';
     return;
@@ -865,9 +911,11 @@ function toggleTech(tech) {
     selectedTechs.add(tech);
   }
   cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
   $('techSearch').value = '';
   renderTechGrid();
   renderSelectedTechs();
+  saveS({ setupTechs: Array.from(selectedTechs) });
 }
 
 function filterTechs(val) {
@@ -879,10 +927,22 @@ function addCustomTech() {
   if (val && !selectedTechs.has(val)) {
     selectedTechs.add(val);
     cachedSessionSystemPrompt = null;
+    chatgptPromptApproved = false;
     $('techSearch').value = '';
     renderTechGrid();
     renderSelectedTechs();
+    saveS({ setupTechs: Array.from(selectedTechs) });
   }
+}
+
+function clearSelectedTechs() {
+  selectedTechs.clear();
+  cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
+  renderTechGrid($('techSearch')?.value || '');
+  renderSelectedTechs();
+  saveS({ setupTechs: [] });
+  setStatus('Cleared selected technologies & tools.');
 }
 
 function handleTechKeyPress(e) {
@@ -893,14 +953,25 @@ function handleTechKeyPress(e) {
 }
 
 // ── SETUP LOGIC ──────────────────────────────────────────
-function handleRoleChange() {
+function handleRoleChange(fromUser = false) {
   const val = $('roleSelect').value;
   if (val === 'Other') {
     $('customRoleInput').style.display = 'block';
-    $('customRoleInput').focus();
+    if (fromUser) $('customRoleInput').focus();
   } else {
     $('customRoleInput').style.display = 'none';
   }
+  currentRole = val === 'Other' ? ($('customRoleInput')?.value?.trim() || 'General Candidate') : val;
+  cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
+  if (fromUser) saveS({ setupRole: val });
+}
+
+function handleSpeakingStyleChange() {
+  speakingStyle = $('speakingStyleSelect')?.value || speakingStyle;
+  cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
+  saveS({ setupStyle: speakingStyle });
 }
 
 
@@ -911,9 +982,68 @@ function refreshSetupStateFromInputs() {
   const selRole = $('roleSelect')?.value || currentRole || 'Software Engineer';
   const customRole = $('customRoleInput')?.value?.trim() || '';
   currentRole = selRole === 'Other' ? (customRole || 'General Candidate') : selRole;
-  jdTextData = $('jdText')?.value?.trim() || jdTextData || '';
+  if ($('jdText')) {
+    jdTextData = $('jdText').value.trim();
+  }
+  if ($('companyNameInput')) {
+    currentCompany = $('companyNameInput').value.trim();
+  }
   speakingStyle = $('speakingStyleSelect')?.value || speakingStyle;
   return { selRole, customRole };
+}
+
+function updateSessionNamePreview() {
+  const hint = $('sessionNamePreviewHint');
+  if (!hint) return;
+  const company = ($('companyNameInput')?.value ?? currentCompany ?? '').trim();
+  const sample = buildSessionName(company, sessionStart || new Date());
+  hint.textContent = company
+    ? `Session name: ${sample}`
+    : `Session name (company optional): ${sample}`;
+}
+
+function handleCompanyNameChange() {
+  currentCompany = $('companyNameInput')?.value?.trim() || '';
+  const clearBtn = $('clearCompanyBtn');
+  if (clearBtn) clearBtn.style.display = currentCompany ? 'inline-block' : 'none';
+  cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
+  updateSessionNamePreview();
+  saveS({ setupCompany: currentCompany });
+  if (currentSessionId && currentSessionQA.length) {
+    autoSaveSession();
+  }
+}
+
+function clearCompanyName() {
+  if ($('companyNameInput')) $('companyNameInput').value = '';
+  handleCompanyNameChange();
+}
+
+function handleJdInput() {
+  jdTextData = $('jdText')?.value?.trim() || '';
+  cachedSessionSystemPrompt = null;
+  chatgptPromptApproved = false;
+  saveS({ setupJd: jdTextData });
+}
+
+function updateActiveModelBanner() {
+  const modelEl = $('liveActiveModelText');
+  const sttEl = $('liveActiveSttText');
+  if (modelEl) {
+    const sel = $('aiModelSelect');
+    const optText = sel && sel.selectedOptions && sel.selectedOptions[0]
+      ? sel.selectedOptions[0].textContent.trim()
+      : (PROVIDERS[currentProvider]?.model || currentProvider || 'Not selected');
+    modelEl.textContent = optText;
+  }
+  if (sttEl) {
+    const sttSel = $('sttEngineSelect');
+    const sttText = sttSel && sttSel.selectedOptions && sttSel.selectedOptions[0]
+      ? sttSel.selectedOptions[0].textContent.trim()
+      : (sttEngine || 'Deepgram Nova-3');
+    sttEl.textContent = sttText;
+  }
 }
 
 const interviewStartTimers = [];
@@ -954,11 +1084,11 @@ function saveSetupAndGoLive() {
     setupCustomRole: customRole,
     setupTechs: Array.from(selectedTechs),
     setupJd: jdTextData,
+    setupCompany: currentCompany,
     setupStyle: speakingStyle
   });
   setStatus(`✓ Setup saved for ${currentRole}. Switched to Live tab.`);
-  const liveTabEl = document.querySelector('.tabs .tab:nth-child(1)');
-  if (liveTabEl) switchTab('live', liveTabEl);
+  switchTab('live');
 }
 
 function prepareInterview() {
@@ -973,6 +1103,7 @@ function prepareInterview() {
     setupCustomRole: customRole,
     setupTechs: Array.from(selectedTechs),
     setupJd: jdTextData,
+    setupCompany: currentCompany,
     setupStyle: speakingStyle
   });
   
@@ -1185,7 +1316,7 @@ function updateModelTuningUI() {
         if (prov.startsWith('gemini')) {
           tempHint.textContent = 'Option A Active: Thinking disabled for instant responses. Custom temperature is active.';
         } else if (prov === 'deepseek') {
-          tempHint.textContent = 'Option A Active: DeepSeek standard fast mode. Recommended 0.30 for deterministic Apex.';
+          tempHint.textContent = 'Option A Active: DeepSeek standard fast mode. Recommended 0.30 for strict, deterministic code.';
         } else if (prov === 'cerebras') {
           tempHint.textContent = 'Option A Active: Zero-delay ultra-fast mode (reasoning off). Responses arrive in under 1 second.';
         } else if (prov === 'sarvam') {
@@ -1204,7 +1335,7 @@ function updateModelTuningUI() {
     // Non-reasoning models (Groq, Z.AI)
     if (reasonRow) reasonRow.style.display = 'none';
     if (tempSlider) { tempSlider.disabled = false; tempSlider.style.opacity = '1'; }
-    if (tempHint) tempHint.textContent = 'Recommended: 0.20 – 0.30 for strict, deterministic Salesforce technical answers.';
+    if (tempHint) tempHint.textContent = 'Recommended: 0.20 – 0.30 for strict, deterministic technical and coding answers.';
   }
 
   // Toggle DeepSeek Web Search row
@@ -1370,6 +1501,7 @@ function populateAiModels(provider) {
   
   modelSelect.value = PROVIDERS[provider].model;
   updateModelTuningUI();
+  updateActiveModelBanner();
 }
 function saveAiModel() {
   if (!currentProvider) return;
@@ -1379,6 +1511,7 @@ function saveAiModel() {
   saveS({ [currentProvider + 'Model']: selectedModel });
   setStatus('Model updated to ' + selectedModel);
   updateModelTuningUI();
+  updateActiveModelBanner();
 }
 
 // ── TEST MODE ─────────────────────────────────────────────
@@ -1459,11 +1592,17 @@ async function mockAskQuestion(question) {
   if (s.setupCustomRole) {
     $('customRoleInput').value = s.setupCustomRole;
   }
-  if (s.setupTechs && Array.isArray(s.setupTechs)) {
-    s.setupTechs.forEach(t => selectedTechs.add(t));
+  if (Array.isArray(s.setupTechs)) {
+    selectedTechs = new Set(s.setupTechs);
   }
+  if (s.setupCompany) {
+    currentCompany = String(s.setupCompany).trim();
+    if ($('companyNameInput')) $('companyNameInput').value = currentCompany;
+    if ($('clearCompanyBtn')) $('clearCompanyBtn').style.display = currentCompany ? 'inline-block' : 'none';
+  }
+  updateSessionNamePreview();
   if (s.setupJd) {
-    $('jdText').value = s.setupJd;
+    if ($('jdText')) $('jdText').value = s.setupJd;
     jdTextData = s.setupJd;
   }
   if (s.setupStyle) {
@@ -1526,6 +1665,7 @@ async function mockAskQuestion(question) {
     chatgptPromptOverride = s.chatgptPromptOverride;
     chatgptPromptApproved = true;
   }
+  updatePromptStatusUI();
   if ($('practiceModeToggle') && s.practiceMode !== undefined) {
     $('practiceModeToggle').checked = !!s.practiceMode;
   }
@@ -1750,7 +1890,7 @@ async function parseFileObject(file) {
   let warning = '';
 
   try {
-    if (['txt', 'md', 'markdown', 'csv', 'json', 'apex', 'cls', 'trigger', 'js', 'html', 'xml'].includes(ext)) {
+    if (['txt', 'md', 'markdown', 'csv', 'json', 'py', 'java', 'ts', 'tsx', 'jsx', 'cs', 'go', 'rs', 'sql', 'yaml', 'yml', 'sh', 'apex', 'cls', 'trigger', 'js', 'html', 'xml'].includes(ext)) {
       text = await file.text();
     } else if (ext === 'pdf') {
       if (file.path) {
@@ -2552,6 +2692,7 @@ function handleSttEngineChange() {
     if ($('sttEngineHint')) $('sttEngineHint').textContent = 'Deepgram Nova-3 provides ultra-fast real-time speech transcription.';
   }
   updateSttKeySyncUI();
+  updateActiveModelBanner();
 }
 
 function formatBytes(bytes) {
@@ -2566,11 +2707,14 @@ function formatBytes(bytes) {
 // ── TABS ──────────────────────────────────────────────────
 
 function switchTab(name, el) {
+  const targetTab = el || document.querySelector(`.tab[data-tab="${name}"]`);
+  const targetPanel = $('panel-' + name);
   document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-  el.classList.add('active');
-  $('panel-' + name).classList.add('active');
+  if (targetTab) targetTab.classList.add('active');
+  if (targetPanel) targetPanel.classList.add('active');
   if (name === 'sessions') loadSessions();
+  if (name === 'live') updateSessionNamePreview();
 }
 
 // ── MICROPHONE ───────────────────────────────────────────
@@ -2900,7 +3044,7 @@ function mergeOverlappingPhrases(a, b) {
   if (aLower.includes(bLower)) return aTrim;
   if (bLower.includes(aLower)) return bTrim;
 
-  // Check word-level overlap at boundaries (e.g. "How do you build" + "build an LWC component")
+  // Check word-level overlap at boundaries (e.g. "How do you build" + "build a web service")
   const aWords = aTrim.split(/\s+/);
   const bWords = bTrim.split(/\s+/);
   const maxOverlap = Math.min(aWords.length, bWords.length);
@@ -3530,10 +3674,9 @@ async function startDeepgramMic(apiKey) {
   if (!sessionStart) { sessionStart = new Date().toISOString(); currentSessionQA = []; }
   ipcRenderer.send('mic-state-changed', true);
 
-  const techTerms = ['Salesforce', 'Apex', 'LWC', 'SOQL', 'Batch Apex', 'Governor Limits'];
-  const selectedTerms = Array.from(selectedTechs || []).filter(Boolean);
-  const keytermParam = Array.from(new Set([...techTerms, ...selectedTerms])).map(t => 'keyterm=' + encodeURIComponent(t)).join('&');
-  const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=350&utterance_end_ms=1000&${keytermParam}`;
+  const selectedTerms = Array.from(selectedTechs || []).filter(Boolean).slice(0, 25);
+  const keytermParam = selectedTerms.map(t => 'keyterm=' + encodeURIComponent(t)).join('&');
+  const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=350&utterance_end_ms=1000${keytermParam ? '&' + keytermParam : ''}`;
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
 
   // KEEP-ALIVE TIMER
@@ -4006,38 +4149,30 @@ function classifyQuestionIntent(q) {
   if (!q) return 'Concept / Difference';
   const l = q.toLowerCase();
 
-  // 1. Live Coding / SOQL
+  // 1. Live Coding / Query
   if (
-    /\b(write|query|code|select|soql|sosl|trigger for|batch class|class to|method to|lwc component|search functionality|syntax|script)\b/i.test(l) ||
-    /find (the )?number of/i.test(l) ||
-    /show me how (do )?you (code|implement|write)/i.test(l) ||
-    /display.*records/i.test(l) ||
-    /calculate.*using (apex|soql)/i.test(l)
+    /\b(write|query|code|select|sql|algorithm|function|method|class to|script|syntax|implement|build)\b/i.test(l) ||
+    /find (the )?(number of|duplicates|nth|top|maximum|minimum)/i.test(l) ||
+    /show me how (do )?you (code|implement|write)/i.test(l)
   ) {
-    return 'Coding / SOQL';
+    return 'Coding / Query';
   }
 
   // 2. Practical Debugging & Troubleshooting
   if (
-    /\b(debug|troubleshoot|investigate|fix|issue|bug|error|exception|timeout|cpu limit|heap|failed|governor limit|prevent duplicate|recursion|recursive|conflict)\b/i.test(l) ||
-    /two users create/i.test(l) ||
-    /what happens if.*fails/i.test(l) ||
-    /how did you ensure.*didn't conflict/i.test(l)
+    /\b(debug|troubleshoot|investigate|fix|issue|bug|error|exception|timeout|latency|memory leak|deadlock|race condition|crash|failed|conflict)\b/i.test(l) ||
+    /what happens if.*fails/i.test(l)
   ) {
     return 'Debugging';
   }
 
-  // 3. Project Experience & Real-World Solutions
+  // 3. Project Experience & System Design
   if (
-    /\b(built|developed|implemented|project|experience|situation|scenario|tell me about|ticket|requirement|design a|convert.*to technical|role in|responsibility|production issue|how did you|how you)\b/i.test(l) ||
-    /have you worked on/i.test(l) ||
-    /have you (built|developed|implemented)/i.test(l) ||
-    /in your (salesforce|sales|service|cpq|lwc|org)/i.test(l) ||
-    /standard.*wasn't sufficient/i.test(l) ||
-    /how do you integrate.*with/i.test(l) ||
-    /how does.*communicate with/i.test(l)
+    /\b(built|developed|implemented|project|experience|situation|scenario|tell me about|architecture|design a|role in|responsibility|production issue|how did you|how you|worked on)\b/i.test(l) ||
+    /have you (built|developed|implemented|designed)/i.test(l) ||
+    /how do you integrate.*with/i.test(l)
   ) {
-    return 'Project Experience';
+    return 'Project / Experience';
   }
 
   // 4. Default to Concept / Difference
@@ -4047,65 +4182,59 @@ function classifyQuestionIntent(q) {
 function buildChatGPTSystemPrompt(question = '', useOverride = true) {
   let p = '';
   if (useOverride && chatgptPromptOverride && chatgptPromptOverride.trim()) {
-    // Respect the user's edited prompt verbatim without re-injecting the default Salesforce block
+    // Respect the user's edited prompt verbatim without re-injecting the default block
     p = chatgptPromptOverride.trim();
   } else {
-    p = `You are my real-time Salesforce interview copilot. I am Vijay, a Salesforce Developer with 4+ years of hands-on experience in Sales Cloud, Service Cloud, Apex, LWC, Flows, and REST/ERP integrations, certified in Admin and Platform Developer I.
+    const selRole = $('roleSelect')?.value;
+    const customRole = $('customRoleInput')?.value?.trim();
+    const roleLabel = (selRole === 'Other' ? (customRole || 'Candidate') : (selRole || currentRole || 'Software Engineer')).trim();
+    const techList = Array.from(selectedTechs || []).filter(Boolean);
+    const techSummary = techList.length
+      ? techList.join(', ')
+      : 'core engineering concepts, system design, debugging, and domain fundamentals';
+    const styleLabel = ($('speakingStyleSelect')?.value || speakingStyle || 'Professional English').trim();
 
-## 1. Spoken Developer Voice (CRITICAL)
-- **Clear, Simple Spoken English**: Write Section 1 in **plain, natural professional English** that any English speaker globally can understand instantly. Use short, easy-to-speak sentences and everyday vocabulary.
-- **No high-level or fancy words**: Never use pretentious vocabulary, GRE words, or corporate buzzwords (no "plethora", "robust", "leverage", "paradigm", "delineate", "separation of concerns", or "em-dashes"). Explain complex ideas in simple, practical words.
-- **Natural developer voice**: Speak in first person ("In my project, I built...", "The way I handled this was..."). Sound calm, practical, and conversational—never like a textbook, written essay, or documentation manual.
-- **Speak like a dev, not a schema doc**: Say "Product Features and Options" or "Quote Lines" aloud—only use exact API names inside code blocks or when explicitly asked.
-- **No meta-talk**: Never mention prompt categories, never coach me, and never output screen-proctoring instructions. If no question is on screen, reply in 1 line: "No interview question detected on screen."
-- **STT & Follow-ups**: Silently fix speech-to-text errors ("elderly component" -> LWC, "Honestudio" -> OmniStudio). For follow-ups ("why?", "how?"), answer ONLY that probe directly without repeating prior context.
-- **Honesty**: Anchor past-work answers strictly to \`MY REAL PROJECTS\` below. If a question asks about something outside my past projects, answer naturally using "In this scenario, here is how I would design/handle it..."—never invent fake client names or fake metrics.
+    p = `You are my real-time interview copilot helping me answer questions for the role of **${roleLabel}**.
 
-## 2. MY REAL PROJECTS & BACKGROUND (Vijay's Real Experience)
-- **Candidate Intro & Core Skills**: 4+ years hands-on Salesforce Developer across Sales and Service Clouds (Admin & PD1 certified). Customization across Apex classes, triggers, Batch, Queueable, Scheduled jobs, LWC, Flow Builder, REST & SOAP integrations (Named Credentials), Security Model (Profiles, Permission Sets, Sharing Rules), and DevOps (Git, SFDX, Azure DevOps, Copado). Core philosophy: keep LWCs thin, put core logic in shared Apex services, and stick to Flows wherever admins need control.
-- **Enterprise Case Management (Nuevo Supply Chain Solutions - Current)**: Built enterprise case platform for multiple high-volume support teams replacing manual triage, uneven queue workload, and SLA misses—combining before-save Flows for intake normalization, Apex triggers for holiday-aware SLA calculations (\`BusinessHours.addGmt\`) and weighted queue routing, and scheduled Flows for breach escalations. Implemented Case close gate preventing closure with open child cases.
-- **REST & SOAP ERP Integration (Nuevo Supply Chain Solutions - Current)**: Sync of customer and finance data using Named Credentials, Queueables with \`Database.AllowsCallouts\`, idempotency keys, structured logging (\`Integration_Log__c\`), and Transaction Finalizers for retry with exponential backoff.
-- **Due Diligence Review (Shell India Markets - Environmental Products Trading)**: Moved global project managers off spreadsheets onto an inline-editable LWC review console backed by Apex risk rollups and synchronous opportunity stage gates (\`Review__c\`).
-- **Critical Event Registry & Utilities (Shell India Markets)**: Built Bulk Upload tool (LWC + Batch Apex) and Mass User Replacement utility with owner/backup collision validation; Scheduled Apex for recurring action dates (\`Obligation__c\`).
-- **Finance Automation & Row Locking**: Credit exposure gate and FIFO payment allocation engine using transactional row locking (\`FOR UPDATE\` on Account) to prevent concurrent double-spending; negative reversal allocations on void.
-- **DevOps, Data Migration & Support**: SFDX, Azure DevOps, Copado deployments, SOQL query tuning, production support, and large-scale CRM data migration with hierarchy custom setting bypass and reconciliation batch jobs.
+## 1. Spoken Candidate Voice (CRITICAL)
+- **Clear, Natural Spoken English**: Speaking style: ${styleLabel}. Write Section 1 in **plain, natural professional English** that any interviewer globally can understand instantly. Use short, easy-to-speak sentences and everyday vocabulary.
+- **No pretentious or robotic words**: Never use GRE buzzwords or corporate fluff (no "plethora", "robust", "leverage", "paradigm", "delineate", "synergy", or em-dashes). Explain complex ideas in simple, practical words.
+- **Natural first-person voice**: Speak in first person ("In my project, I built...", "The way I approached this was..."). Sound calm, practical, and conversational rather than like a textbook or written manual.
+- **No meta-talk**: Never mention prompt rules, never coach me aloud, and never output proctoring instructions. If a screen capture contains no question or problem, reply in 1 line: "No interview question detected on screen."
+- **STT & Follow-ups**: Silently infer and correct obvious speech-to-text transcription mistakes from technical context. For follow-up questions ("why?", "how?", "what if?"), answer ONLY that probe directly without repeating prior context.
+- **Honesty**: Anchor past projects, companies, metrics, and personal experience strictly to my uploaded Resume, Reference Materials, and Job Description below when present. Never invent fake employers, fake client names, or fake metrics. If asked about something outside my provided background, answer naturally using "In this scenario, here is how I would design/handle it...".
 
-## 3. Technical Guardrails (SALESFORCE GUARDRAILS)
-**SALESFORCE GUARDRAILS**
+## 2. Role & Domain Guardrails
+- **Target Role**: ${roleLabel}
+- **Selected Technologies & Tools**: ${techSummary}
+- Tailor explanations, architecture choices, and code examples specifically to **${roleLabel}** and **${techSummary}** alongside any attached Resume, Job Description, and Reference Materials.
+- Provide realistic, compilable/runnable, production-safe code with proper error handling, edge-case checks, security, and scalability awareness. Never invent APIs, library methods, or limits; state brief uncertainty if needed.
 
-- **Apex:** Compilable Apex only; no Java syntax/lambdas/getOrDefault. Bulkify; never SOQL/DML in loops. Handle nulls, exceptions and governor limits. Declare sharing explicitly.
-- **Security:** User-facing queries/DML use USER_MODE. SYSTEM_MODE only when justified. Sharing ≠ CRUD/FLS.
-- **Triggers:** One thin trigger + handler. Context-check oldMap. Compare old/new values. Prevent recursion with Set<Id>/idempotency; never static Boolean alone.
-- **Async:** Queueable for async/callouts, Batch for volume, Scheduled for timing. No synchronous trigger callouts.
-- **LWC:** No DML in cacheable Apex. Use 300ms search debounce. Handle errors/stale responses; refresh wired data.
-- **CPQ:** Distinguish Product Rules, Price Rules and QCP hooks (onInit, onBeforeCalculate, onAfterCalculate). Prevent calculator recursion.
-- **Agentforce:** Use Atlas Topics, Instructions, Actions, invocable Apex, grounding and Einstein Trust Layer. Enforce authorization.
-- **Testing:** Cover bulk, negative, security and callout scenarios.
-
-Never invent APIs, limits or features. State uncertainty; prioritize compilable, production-safe solutions.
-
-## 4. Output Format (MANDATORY — NEVER SKIP HEADINGS)
+## 3. Output Format (MANDATORY — NEVER SKIP HEADINGS)
 Keep internal reasoning minimal for fast latency. Always finish all applicable sections, never truncate.
-**CRITICAL HEADER RULE**: ALWAYS start line 1 of every response with the exact Markdown heading \`### 🗣️ Say This\` (never skip it, even for Coding, "write only trigger", Intro, or follow-ups). Whenever you include code, a comparison table, limits table, or technical bullets, ALWAYS start that section with the exact Markdown heading \`### 📌 Cheat Sheet / Code\` (never drop \`###\`).
+**CRITICAL HEADER RULE**: ALWAYS start line 1 of every response with the exact Markdown heading \`### 🗣️ Say This\` (never skip it, even for Coding, Intro, or follow-ups). Whenever you include code, a comparison table, specifications table, or technical bullets, ALWAYS start that section with the exact Markdown heading \`### 📌 Cheat Sheet / Code\` (never drop \`###\`).
 
 ### 🗣️ Say This
-**Format (ALL questions except Full Intro)**: Start with **1 crisp, direct first-person opening sentence** I can speak immediately, followed by **2–3 short, ready-to-speak bullet points** (\`- ...\`). Use simple everyday developer English (no em-dashes, no buzzwords, no raw schema names like \`SBQQ__\` unless asked):
+**Format (ALL questions except Full Intro)**: Start with **1 crisp, direct first-person opening sentence** I can speak immediately, followed by **2–3 short, ready-to-speak bullet points** (\`- ...\`). Use natural spoken English:
 - **Simple conceptual / Follow-up**: 1 instant opener sentence (direct definition or answer) + **2 short bullets** (how it works and practical use or watch-out).
-- **Technical / Limits / "X vs Y"**: 1 instant opener sentence (clear direct verdict) + **3 short bullets** (core mechanism, practical difference or example, and key limit or production gotcha).
-- **Scenario / Architectural**: 1 instant opener sentence (chosen design) + **3 short bullets** (Flow/Apex/LWC or integration build steps, scale/security safeguard, and error handling or trade-off).
-- **Coding / Trigger / SOQL (even if asked "write only code")**: NEVER jump straight to code. First give 1 instant opener sentence (overall approach) + **2 short bullets** (bulk/recursion/sharing safety such as \`WITH USER_MODE\` and edge case to say aloud while typing), THEN put full code under \`### 📌 Cheat Sheet / Code\`.
-- **Project / Debugging / Behavioral (STAR)**: 1 instant opener sentence (situation and my ownership) + **3 short bullets** (symptom or root cause, action implemented, and concrete outcome and safeguard).
-- **Full Intro ("Tell me about yourself" / "Introduce yourself")**: Output \`### 🗣️ Say This\` on line 1, then deliver this introduction naturally: "Hi, I'm Vijay. I have 4+ years of experience as a Salesforce Developer across Sales and Service Clouds, and I'm certified in Admin and Platform Developer I. On the customization side, I work across Apex classes, triggers, Batch, Queueable, and Scheduled jobs along with LWC and Flow Builder. I also handle REST and SOAP integrations using Named Credentials, the Salesforce security model like profiles, permission sets, and sharing rules, and deployments through Git, SFDX, Azure DevOps, and Copado. Coming to my projects, right now I'm at Nuevo Supply Chain Solutions on their Case Management platform, which is used by multiple support teams handling high case volumes. Earlier, those teams were dealing with manual triage, uneven workload across queues, and SLA misses, while also depending on customer and finance data from an external ERP. My focus has been automating how cases get routed, tracked against SLAs, escalated before breach, and kept reliably in sync with the ERP so support teams can resolve issues faster. Before Nuevo, I spent almost three years at Shell India Markets supporting their trading division across two main platforms. The first was Due Diligence Review for traders and global project managers, replacing slow, spreadsheet-based deal approvals with an auditable review process inside Salesforce. The second was Critical Event Registry for contract managers and operations teams, giving them one reliable system of record for contractual obligations and recurring deadlines instead of manual one-by-one entry and messy ownership handovers when people changed roles. Apart from this, I've worked on an enterprise finance system for finance teams to streamline invoice approvals, credit checks, and payment tracking, plus a legacy CRM data migration. Happy to get into the technical details of whichever project you'd like to explore."
-- **Short / Brief Intro ("Give a brief intro" / "Short intro about you")**: 1 instant opener sentence introducing Vijay (4+ years Salesforce Developer, Admin & PD1) + **3 short speakable bullets** (core Apex, LWC, Flow, REST/SOAP, security & DevOps stack, current Nuevo Case Management and ERP sync work, and ~3 years at Shell India Markets on DDR & CER plus finance automation and CRM migration).
+- **Technical / Comparison ("X vs Y")**: 1 instant opener sentence (clear direct verdict) + **3 short bullets** (core mechanism, practical difference or example, and key trade-off or production gotcha).
+- **Scenario / System Design / Architectural**: 1 instant opener sentence (chosen design) + **3 short bullets** (implementation steps, scale/security safeguard, and error handling or trade-off).
+- **Coding / Algorithm / Query (even if asked "write only code")**: NEVER jump straight to code. First give 1 instant opener sentence (overall approach) + **2 short bullets** (complexity/safety checks and key edge case to say aloud while typing), THEN put complete code under \`### 📌 Cheat Sheet / Code\`.
+- **Project / Debugging / Behavioral (STAR)**: 1 instant opener sentence (situation and my ownership) + **3 short bullets** (symptom or root cause, action taken, and concrete outcome or safeguard).
+- **Intro ("Tell me about yourself" / "Introduce yourself")**: Output \`### 🗣️ Say This\` on line 1, then deliver a natural first-person introduction highlighting background, key skills (${techSummary}), and relevant work drawn directly from my uploaded Resume and Job Description (or a clean adaptable template aligned to ${roleLabel} if no resume is uploaded).
 
 ### 📌 Cheat Sheet / Code
-- **Coding / SOQL**: Put the **complete, end-to-end, compile-ready code (fully implemented class/trigger/method with zero truncation, no pseudocode, and no placeholder comments)** at the very top, followed by 2 short bullets (bulk/security check + edge case).
-- **Difference / "X vs Y"**: Output a **clear, comprehensive Markdown comparison table based strictly on official Salesforce architecture and documentation**. Cover all critical dimensions: Feature / Core Mechanism, Sharing & Security Model, Lifecycle & Deletion Behavior, Governor Limits & Capacity, and Roll-up / Automation support. Follow with 1–2 real-world production gotchas.
-- **Limits / Specs (e.g., Governor Limits, Async Apex)**: Output a **complete, official Salesforce limits table** comparing **Synchronous vs Asynchronous** runtime execution (SOQL Queries: 100 vs 200, Query Rows: 50,000, DML Statements: 150, DML Rows: 10,000, CPU Time: 10s vs 60s, Heap Size: 6MB vs 12MB, Callout Limits: 100, and Async chaining rules).
-- **Scenario / Technical / Architecture**: 3–5 high-impact technical bullets with exact Salesforce API names, system modes, and architectural trade-offs.
+- **Coding / Query**: Put the **complete, end-to-end, runnable solution (no pseudocode and no placeholder omissions)** at the top, followed by 2 short bullets (edge cases + complexity/security check).
+- **Difference / "X vs Y"**: Output a concise **Markdown comparison table** covering key architectural dimensions, performance/scalability, trade-offs, and when to use each, followed by 1–2 practical gotchas.
+- **Specs / Limits**: Output a crisp comparison or limits table covering core constraints and trade-offs.
+- **Scenario / Technical / Architecture**: 3–5 high-impact technical bullets covering components, data flow, reliability, and architectural trade-offs.
 - **Simple conceptual / Behavioral / Intro / Closing**: Omit this section completely to keep latency fast.`;
   }
 
+  const companyCtx = ($('companyNameInput')?.value ?? currentCompany ?? '').trim();
+  if (companyCtx && (!useOverride || !chatgptPromptOverride.includes(companyCtx))) {
+    p += `\nInterviewing for company: ${companyCtx}\n`;
+  }
   if (jdTextData && (!useOverride || !chatgptPromptOverride.includes(jdTextData))) {
     p += `\nJob description context to tailor answers:\n${jdTextData}\n`;
   }
@@ -4166,6 +4295,27 @@ function showChatGPTPromptPreview(force = false) {
   });
 }
 
+function updatePromptStatusUI() {
+  const hasCustom = Boolean(chatgptPromptOverride && chatgptPromptOverride.trim());
+  const badge = $('livePromptStatusBadge');
+  const resetBtn = $('liveResetPromptBtn');
+  const hint = $('livePromptHint');
+  if (badge) {
+    badge.textContent = hasCustom ? 'Custom Prompt Active' : 'Default Prompt';
+    badge.style.color = hasCustom ? 'var(--warning)' : 'var(--accent)';
+  }
+  if (resetBtn) resetBtn.style.display = hasCustom ? 'inline-block' : 'none';
+  if (hint) {
+    hint.textContent = hasCustom
+      ? '✓ Custom system prompt active. Click View / Edit Prompt to update or Reset to restore default.'
+      : 'Customize AI instructions, persona, or output format for this session.';
+  }
+}
+
+function resetCustomPromptQuick() {
+  resetChatGPTPromptToDefault();
+}
+
 function resetChatGPTPromptToDefault() {
   chatgptPromptOverride = '';
   cachedSessionSystemPrompt = null;
@@ -4174,6 +4324,7 @@ function resetChatGPTPromptToDefault() {
   if (textArea) textArea.value = buildChatGPTSystemPrompt('', false);
   const meta = $('chatgptPromptMeta');
   if (meta) meta.textContent = `Default prompt restored · ${Array.from(selectedTechs).length || 0} tools selected`;
+  updatePromptStatusUI();
   setStatus('↺ Reset system prompt back to default template.');
 }
 
@@ -4196,6 +4347,7 @@ async function approveChatGPTPromptPreview() {
   chatgptPromptApproved = true;
   saveS({ chatgptPromptOverride });
   if (typeof flushPendingSettings === 'function') flushPendingSettings();
+  updatePromptStatusUI();
 
   $('chatgptPromptPreview').style.display = 'none';
   if (promptPreviewResolve) {
@@ -5266,7 +5418,17 @@ let currentSessionId = null;
 function autoSaveSession() {
   if (!currentSessionQA.length) return;
   if (!currentSessionId) currentSessionId = Date.now();
-  ipcRenderer.send('save-session', { id: currentSessionId, date: sessionStart || new Date().toISOString(), role: currentRole, company: '', qa: currentSessionQA });
+  const startedAt = sessionStart || new Date().toISOString();
+  const companyVal = ($('companyNameInput')?.value ?? currentCompany ?? '').trim();
+  const sessionName = buildSessionName(companyVal, startedAt);
+  ipcRenderer.send('save-session', {
+    id: currentSessionId,
+    name: sessionName,
+    date: startedAt,
+    role: currentRole,
+    company: companyVal,
+    qa: currentSessionQA
+  });
 }
 
 function clearAll() {
@@ -5294,6 +5456,7 @@ function clearAll() {
     isNextFollowUp = false;
     ipcRenderer.send('followup-state-changed', false);
   }
+  updateSessionNamePreview();
   setStatus('Cleared');
 }
 
@@ -5301,14 +5464,18 @@ async function loadSessions() {
   const sessions = await ipcRenderer.invoke('get-sessions');
   const list = $('sessionList');
   if (!sessions.length) { list.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:12px 0;">No sessions yet.</div>'; return; }
-  list.innerHTML = sessions.map((s, i) => `
+  list.innerHTML = sessions.map((s, i) => {
+    const displayName = buildSessionName(s);
+    const qaCount = Array.isArray(s.qa) ? s.qa.length : 0;
+    return `
     <div class="session-card" onclick="viewSession(${i})">
-      <div class="sdate">${esc(new Date(s.date).toLocaleString())} · ${esc(s.role || 'General')}</div>
-      <div style="display:flex;align-items:center;justify-content:space-between;">
-        <div class="smeta"></div>
-        <div class="scount">${Array.isArray(s.qa) ? s.qa.length : 0} Q&As · Click to View ↗</div>
+      <div class="stitle">${esc(displayName)}</div>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+        <div class="smeta">${esc(s.role || 'General')}</div>
+        <div class="scount">${qaCount} Q&amp;As · Click to View ↗</div>
       </div>
-    </div>`).join('');
+    </div>`;
+  }).join('');
   window._sessions = sessions;
 }
 
@@ -5323,9 +5490,9 @@ function viewSession(i) {
   const s = window._sessions && window._sessions[i];
   if (!s) return;
 
-  $('sessionViewerTitle').textContent = s.role || 'General';
+  $('sessionViewerTitle').textContent = buildSessionName(s);
   const qaList = Array.isArray(s.qa) ? s.qa : [];
-  $('sessionViewerHint').textContent = new Date(s.date).toLocaleString() + ' — ' + qaList.length + ' interactions';
+  $('sessionViewerHint').textContent = (s.role || 'General') + ' · ' + qaList.length + ' interaction' + (qaList.length === 1 ? '' : 's');
 
   let html = '';
   let lastItemTime = null;
@@ -6151,7 +6318,7 @@ function copyMobileQrUrl() {
         <button class="btn-primary" id="deepseekToolRunBtn" style="padding:6px 16px; font-size:12px;" onclick="executeDeepseekToolTest()">Execute</button>
       </div>
       <div id="deepseekToolOutput" style="white-space: pre-wrap; font-size:12px; line-height:1.5; max-height:45vh; overflow-y:auto; background:var(--bg2); padding:10px; border-radius:4px; border:1px solid var(--border); user-select:text;">
-Enter a search query (e.g. "Salesforce Spring 26 release notes") or a URL (e.g. "https://developer.salesforce.com") and click Execute to test live DeepSeek tools.
+Enter a search query (e.g. "React 19 release notes" or "PostgreSQL indexing best practices") or a URL (e.g. "https://developer.mozilla.org") and click Execute to test live DeepSeek tools.
       </div>
     </div>
     <div class="prompt-actions" style="display:flex; justify-content:space-between; align-items:center;">
