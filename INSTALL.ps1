@@ -1,5 +1,6 @@
 # InterviewAI Pro - PowerShell Installer
-# Right-click this file and choose "Run with PowerShell"
+# NOTE: On Windows, double-clicking .ps1 opens it in Notepad.
+# Double-click INSTALL.bat (or START.bat) instead to install and launch!
 
 $Host.UI.RawUI.WindowTitle = "InterviewAI Pro Setup"
 $ErrorActionPreference = "Continue"
