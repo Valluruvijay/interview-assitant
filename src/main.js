@@ -37,12 +37,11 @@ const { buildSessionReportText, buildSessionReportHtmlAsync, buildSessionName, b
 
 let appSuspensionBlockerId = null;
 
-// Fix GPU cache access denied errors
+// Route Chromium cache to writable temp dir while keeping GPU shader/program caches enabled
 const os = require('os');
-const cacheDir = require('path').join(os.tmpdir(), 'InterviewAI-cache');
+const cacheDir = path.join(os.tmpdir(), 'InterviewAI-cache');
+try { if (!fs.existsSync(cacheDir)) fs.mkdirSync(cacheDir, { recursive: true }); } catch (_) {}
 app.commandLine.appendSwitch('disk-cache-dir', cacheDir);
-app.commandLine.appendSwitch('disable-gpu-disk-shader-cache');
-app.commandLine.appendSwitch('disable-gpu-program-cache');
 
 // Enable speech recognition & media
 app.commandLine.appendSwitch('enable-features', 'MediaDevices,WebRTC,SpeechRecognition,WebSpeech');
@@ -351,6 +350,27 @@ function rectsOverlap(a, b) {
   return a.x < (b.x + b.width) && (a.x + a.width) > b.x && a.y < (b.y + b.height) && (a.y + a.height) > b.y;
 }
 
+let lastControlSkipTaskbar = false;
+let controlBlurRestoreTimer = null;
+
+function setControlSkipTaskbar(skip) {
+  const next = Boolean(skip);
+  if (!controlWin || controlWin.isDestroyed()) return;
+  if (lastControlSkipTaskbar === next) return;
+  lastControlSkipTaskbar = next;
+  try { controlWin.setSkipTaskbar(next); } catch (_) {}
+}
+
+function hideControlWindow() {
+  if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
+  if (controlWin && !controlWin.isDestroyed()) {
+    setControlSkipTaskbar(true);
+    controlWin.hide();
+    syncControlVisibility(false);
+  }
+  restoreOverlayTopMost();
+}
+
 function syncControlVisibility(isVisible) {
   if (controlWin && !controlWin.isDestroyed()) {
     safeSend(controlWin, 'control-visibility-changed', Boolean(isVisible));
@@ -358,6 +378,7 @@ function syncControlVisibility(isVisible) {
 }
 
 function lowerOverlayIfOverlappingControl() {
+  if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
   if (!overlayWin || overlayWin.isDestroyed() || !overlayVisible) return;
   if (!controlWin || controlWin.isDestroyed() || !controlWin.isVisible()) return;
   try {
@@ -375,6 +396,7 @@ function restoreOverlayTopMost() {
 }
 
 function showControlWindowSafe(shouldFocus = false) {
+  if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
   if (!controlWin || controlWin.isDestroyed()) return;
   applyContentProtection(controlWin);
   // Ensure an always-on-top overlay overlapping controlWin does not swallow clicks on tabs/inputs.
@@ -392,7 +414,7 @@ function showControlWindowSafe(shouldFocus = false) {
     controlWin.showInactive();
   }
   try { controlWin.moveTop(); } catch (_) {}
-  controlWin.setSkipTaskbar(false);
+  setControlSkipTaskbar(false);
   applyContentProtection(controlWin);
   syncControlVisibility(true);
 }
@@ -629,21 +651,28 @@ function createControl() {
   controlWin.on('show', () => syncControlVisibility(true));
   controlWin.on('restore', () => syncControlVisibility(true));
   controlWin.on('hide', () => {
+    if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
     syncControlVisibility(false);
     restoreOverlayTopMost();
   });
   controlWin.on('minimize', () => {
+    if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
     syncControlVisibility(false);
     restoreOverlayTopMost();
   });
   controlWin.on('focus', () => lowerOverlayIfOverlappingControl());
   controlWin.on('blur', () => {
-    if (overlayVisible && (!controlWin || controlWin.isDestroyed() || !controlWin.isFocused())) {
-      restoreOverlayTopMost();
-    }
+    if (controlBlurRestoreTimer) clearTimeout(controlBlurRestoreTimer);
+    controlBlurRestoreTimer = setTimeout(() => {
+      controlBlurRestoreTimer = null;
+      if (overlayVisible && (!controlWin || controlWin.isDestroyed() || !controlWin.isFocused())) {
+        restoreOverlayTopMost();
+      }
+    }, 80);
   });
 
   controlWin.on('closed', () => {
+    if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
     console.log('[MAIN] controlWin was closed by user or system');
     if (readyShowFallbackTimer) { clearTimeout(readyShowFallbackTimer); readyShowFallbackTimer = null; }
     controlWin = null;
@@ -770,11 +799,7 @@ function toggleControlPanel() {
   if (controlWin && !controlWin.isDestroyed()) {
     if (controlWin.isVisible()) {
       // Hide Control Panel & REVERT focus to Overlay Window
-      controlWin.setSkipTaskbar(true);
-      controlWin.hide();
-      syncControlVisibility(false);
-      restoreOverlayTopMost();
-
+      hideControlWindow();
       if (overlayWin && !overlayWin.isDestroyed()) {
         setOverlayVisible(true);
       }
@@ -1039,18 +1064,13 @@ ipcMain.on('toggle-overlay', () => {
 
 ipcMain.on('set-control-taskbar', (_, skip) => {
   if (controlWin && !controlWin.isDestroyed()) {
-    controlWin.setSkipTaskbar(skip);
-    if (skip) controlWin.hide();
+    setControlSkipTaskbar(skip);
+    if (skip) hideControlWindow();
   }
 });
 
 ipcMain.on('hide-control-window', () => {
-  if (controlWin && !controlWin.isDestroyed()) {
-    controlWin.setSkipTaskbar(true);
-    controlWin.hide();
-    syncControlVisibility(false);
-  }
-  restoreOverlayTopMost();
+  hideControlWindow();
 });
 let preCollapseBounds = null;
 ipcMain.on('toggle-collapse-overlay', () => {
@@ -1070,11 +1090,7 @@ ipcMain.on('set-ignore-mouse', (event, ignore) => {
   // Disabled to prevent window freezing
 });
 ipcMain.on('show-overlay', () => {
-  if (controlWin && !controlWin.isDestroyed()) {
-    controlWin.setSkipTaskbar(true);
-    controlWin.hide();
-    syncControlVisibility(false);
-  }
+  hideControlWindow();
   if (overlayWin && !overlayWin.isDestroyed()) {
     overlayWin.setSkipTaskbar(true);
     restoreOverlayTopMost();
@@ -1154,7 +1170,7 @@ ipcMain.on('toggle-autosend-from-overlay', () => safeSend(controlWin, 'toggle-au
 ipcMain.handle('get-desktop-audio-source', async () => {
   try {
     const { desktopCapturer } = require('electron');
-    const sources = await desktopCapturer.getSources({ types: ['screen'] });
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1, height: 1 } });
     return sources.length > 0 ? sources[0].id : null;
   } catch (err) {
     console.error('Failed to get desktop audio source:', err);
@@ -1343,6 +1359,22 @@ ipcMain.on('save-session', (_, sessionData) => {
 });
 
 ipcMain.handle('get-sessions', () => loadSessions());
+ipcMain.handle('get-session-summaries', () => {
+  return loadSessions().map((s, index) => ({
+    index,
+    id: s?.id,
+    name: s?.name || '',
+    date: s?.date || '',
+    role: s?.role || 'General',
+    company: s?.company || '',
+    qaCount: Array.isArray(s?.qa) ? s.qa.length : 0
+  }));
+});
+ipcMain.handle('get-session-by-index', (_, index) => {
+  const list = loadSessions();
+  const idx = Number(index);
+  return Number.isInteger(idx) && idx >= 0 && idx < list.length ? list[idx] : null;
+});
 ipcMain.handle('get-settings', () => loadSettings());
 ipcMain.handle('save-settings', (_, s) => { saveSettings(s); return true; });
 ipcMain.handle('get-env-config', () => {

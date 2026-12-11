@@ -237,7 +237,7 @@ kbd { font-size:10px; background:rgba(255,255,255,0.07); border:1px solid rgba(2
   font-weight:600;
   cursor: pointer;
   user-select: none;
-  transition: all 0.15s ease;
+  transition: color 0.12s;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -255,7 +255,7 @@ kbd { font-size:10px; background:rgba(255,255,255,0.07); border:1px solid rgba(2
   border: 1px solid rgba(56, 189, 248, 0.3);
   color: #38bdf8;
   opacity: 0.85;
-  transition: all 0.15s;
+  transition: background-color 0.12s, opacity 0.12s;
 }
 .bubble-a .bubble-label:hover .jump-pill {
   opacity: 1;
@@ -366,7 +366,7 @@ strong { font-weight:600; color:var(--accent); }
   font-size:9px;
   padding:2px 7px;
   cursor:pointer;
-  transition:all 0.15s;
+  transition:background-color 0.12s, color 0.12s;
   font-family:'Segoe UI',sans-serif;
 }
 .bk-btn:hover { background:rgba(29,158,117,0.12); color:#1D9E75; }
@@ -553,7 +553,7 @@ strong { font-weight:600; color:var(--accent); }
   font-weight: 700;
   cursor: pointer;
   box-shadow: 0 4px 12px rgba(0,0,0,0.5);
-  transition: all 0.15s ease;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -593,7 +593,7 @@ strong { font-weight:600; color:var(--accent); }
 .end-btn, .capture-btn, .mic-toggle-btn {
   -webkit-app-region:no-drag;
   cursor:pointer;
-  transition:all 0.15s;
+  transition:background-color 0.12s, color 0.12s;
   font-family:'Segoe UI',sans-serif;
   letter-spacing:0.3px;
   background:rgba(255,255,255,0.1);
@@ -609,9 +609,7 @@ strong { font-weight:600; color:var(--accent); }
   background:linear-gradient(180deg, rgba(239,159,39,0.16), rgba(0,0,0,0.42));
   border-top:1px solid rgba(239,159,39,0.45);
   box-shadow:inset 3px 0 0 #fbbf24;
-  animation:pendingIn 0.15s ease-out;
 }
-@keyframes pendingIn { from{opacity:0;} to{opacity:1;} }
 .pending-head { display:flex; align-items:center; gap:6px; margin-bottom:5px; }
 .pending-dot { width:7px; height:7px; border-radius:50%; background:#fbbf24; }
 .pending-title { font-size:10px; font-weight:700; letter-spacing:0.5px; color:#fbbf24; text-transform:uppercase; }

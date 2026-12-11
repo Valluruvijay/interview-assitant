@@ -18,13 +18,13 @@ html, body{font-family:'Segoe UI',sans-serif;background:var(--bg) !important;bac
 .tb-name{font-size:13px;font-weight:600;}
 .tb-ver{font-size:10px;color:var(--text3);margin-left:2px;}
 .tb-btns{display:flex;gap:6px;-webkit-app-region:no-drag !important;position:relative;z-index:99999;pointer-events:auto !important;}
-.tb-btn{width:30px;height:24px;border:1px solid var(--border);border-radius:5px;background:transparent;color:var(--text2);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.15s;-webkit-app-region:no-drag !important;pointer-events:auto !important;position:relative;z-index:99999;}
+.tb-btn{width:30px;height:24px;border:1px solid var(--border);border-radius:5px;background:transparent;color:var(--text2);font-size:12px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background-color 0.12s,border-color 0.12s,color 0.12s;-webkit-app-region:no-drag !important;pointer-events:auto !important;position:relative;z-index:99999;}
 .tb-btn svg{pointer-events:none !important;}
 .tb-btn:hover{background:var(--bg3);color:var(--text);border-color:var(--border2);}
 .tb-btn.close:hover{background:rgba(240,149,149,0.2);color:var(--danger);border-color:rgba(240,149,149,0.4);}
 .tabs{display:flex;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;overflow-x:auto;scrollbar-width:none;}
 .tabs::-webkit-scrollbar{display:none;}
-.tab{flex:1;min-width:max-content;text-align:center;padding:9px 6px;font-size:11.5px;color:var(--text2);cursor:pointer;border-bottom:2px solid transparent;transition:all 0.15s;white-space:nowrap;}
+.tab{flex:1;min-width:max-content;text-align:center;padding:9px 6px;font-size:11.5px;color:var(--text2);cursor:pointer;border-bottom:2px solid transparent;transition:color 0.12s,border-color 0.12s;white-space:nowrap;}
 .tab.active{color:var(--accent);border-bottom-color:var(--accent);}
 .tab:hover:not(.active){color:var(--text);}
 .live-model-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin-bottom:12px;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;cursor:pointer;transition:border-color 0.15s,background 0.15s;}
@@ -43,7 +43,7 @@ select option{background:var(--bg2);}
 textarea{resize:vertical;line-height:1.5;}
 .row{display:flex;gap:7px;}
 .row>*{flex:1;}
-button{font-family:'Segoe UI',sans-serif;cursor:pointer;transition:all 0.15s;border-radius:7px;font-size:13px;font-weight:500;padding:9px 14px;border:1px solid var(--border2);background:var(--bg3);color:var(--text);}
+button{font-family:'Segoe UI',sans-serif;cursor:pointer;transition:background-color 0.12s,border-color 0.12s;border-radius:7px;font-size:13px;font-weight:500;padding:9px 14px;border:1px solid var(--border2);background:var(--bg3);color:var(--text);}
 button:hover{background:var(--bg2);}
 button:active{transform:scale(0.98);}
 .btn-primary{background:var(--accent);border-color:var(--accent);color:#fff;}
@@ -56,7 +56,7 @@ button:active{transform:scale(0.98);}
 /* MIC SECTION */
 .mic-area{background:var(--bg2);border:1px solid var(--border2);border-radius:10px;padding:14px;}
 .mic-top{display:flex;align-items:center;gap:10px;margin-bottom:12px;}
-.mic-orb{width:40px;height:40px;border-radius:50%;background:var(--bg3);border:1px solid var(--border2);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;transition:all 0.3s;}
+.mic-orb{width:40px;height:40px;border-radius:50%;background:var(--bg3);border:1px solid var(--border2);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;transition:background-color 0.15s,border-color 0.15s;}
 .mic-orb.active{background:rgba(29,158,117,0.2);border-color:var(--accent);box-shadow:0 0 0 3px rgba(29,158,117,0.22);}
 .mic-orb.error{background:rgba(240,149,149,0.1);border-color:rgba(240,149,149,0.3);}
 .mic-info{flex:1;}
@@ -80,18 +80,17 @@ button:active{transform:scale(0.98);}
 /* WAVEFORM */
 .waveform{display:flex;align-items:center;gap:2px;height:24px;margin-top:8px;display:none;}
 .wave-bar{width:3px;border-radius:2px;background:var(--accent);transform-origin:bottom;transform:scaleY(0.45);}
-.waveform.speaking .wave-bar{animation:wave 0.8s ease-in-out infinite;}
-.wave-bar:nth-child(1){animation-delay:0s;height:6px;}
-.wave-bar:nth-child(2){animation-delay:0.1s;height:12px;}
-.wave-bar:nth-child(3){animation-delay:0.2s;height:18px;}
-.wave-bar:nth-child(4){animation-delay:0.3s;height:10px;}
-.wave-bar:nth-child(5){animation-delay:0.4s;height:16px;}
-.wave-bar:nth-child(6){animation-delay:0.1s;height:8px;}
-.wave-bar:nth-child(7){animation-delay:0.2s;height:14px;}
-@keyframes wave{0%,100%{transform:scaleY(0.3)}50%{transform:scaleY(1)}}
+.waveform.speaking .wave-bar{transform:scaleY(0.85);}
+.wave-bar:nth-child(1){height:6px;}
+.wave-bar:nth-child(2){height:12px;}
+.wave-bar:nth-child(3){height:18px;}
+.wave-bar:nth-child(4){height:10px;}
+.wave-bar:nth-child(5){height:16px;}
+.wave-bar:nth-child(6){height:8px;}
+.wave-bar:nth-child(7){height:14px;}
 
 .pill-row{display:flex;flex-wrap:wrap;gap:5px;}
-.pill{padding:5px 11px;border-radius:20px;font-size:12px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;transition:all 0.15s;display:flex;align-items:center;gap:6px;}
+.pill{padding:5px 11px;border-radius:20px;font-size:12px;border:1px solid var(--border2);background:var(--bg3);color:var(--text2);cursor:pointer;transition:background-color 0.12s,border-color 0.12s,color 0.12s;display:flex;align-items:center;gap:6px;}
 .pill.active{background:rgba(29,158,117,0.15);border-color:rgba(29,158,117,0.4);color:var(--accent);}
 .pill:hover:not(.active){border-color:var(--border2);background:var(--bg2);}
 .pill-remove{background:transparent;border:none;color:var(--danger);font-size:12px;cursor:pointer;display:none;padding:0;margin-left:4px;border-radius:50%;width:14px;height:14px;align-items:center;justify-content:center;}
@@ -150,12 +149,12 @@ kbd{font-size:10px;background:var(--bg3);border:1px solid var(--border2);border-
 .tech-selected-area:empty{display:none;}
 
 /* SETUP OVERLAY */
-.setup-overlay{position:absolute;top:0;left:0;right:0;bottom:0;background:rgba(13,17,23,0.95);backdrop-filter:blur(5px);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:100;display:none;}
+.setup-overlay{position:absolute;top:0;left:0;right:0;bottom:0;background:rgba(13,17,23,0.96);display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:100;display:none;}
 .loader-spinner{width:40px;height:40px;border:3px solid var(--border2);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite;margin-bottom:16px;}
 @keyframes spin{to{transform:rotate(360deg);}}
 html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .loader-spinner{animation:none !important;}
 .setup-text{font-size:14px;font-weight:600;color:var(--text);text-align:center;max-width:280px;line-height:1.5;}
-.prompt-preview{position:fixed;inset:0;background:rgba(13,17,23,0.94);backdrop-filter:blur(4px);z-index:300;display:none;align-items:center;justify-content:center;padding:18px;}
+.prompt-preview{position:fixed;inset:0;background:rgba(13,17,23,0.94);z-index:300;display:none;align-items:center;justify-content:center;padding:18px;}
 .prompt-card{width:min(760px,100%);max-height:88vh;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(0,0,0,0.35);}
 .prompt-head{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;}
 .prompt-title{font-size:14px;font-weight:650;color:var(--text);}
@@ -1837,6 +1836,12 @@ function syncCtrlHiddenClass() {
   if (hidden) {
     const wf = $('waveform');
     if (wf) wf.classList.remove('speaking');
+  } else {
+    const latest = pendingTranscriptUiText || finalTranscript || window.currentInterviewerText || '';
+    const tEl = $('transcript');
+    if (tEl && latest && !isGenerating) {
+      tEl.innerHTML = `<span class="t-final">${esc(latest)}</span>`;
+    }
   }
 }
 document.addEventListener('visibilitychange', syncCtrlHiddenClass);
@@ -2529,8 +2534,10 @@ function scheduleInterviewerUiUpdate(text) {
     transcriptUiTimer = setTimeout(() => {
       transcriptUiTimer = null;
       if (!isListening && !pendingTranscriptUiText) return;
-      const tEl = $('transcript');
-      if (tEl) tEl.innerHTML = `<span class="t-final">${esc(pendingTranscriptUiText)}</span>`;
+      if (!document.documentElement.classList.contains('ctrl-hidden')) {
+        const tEl = $('transcript');
+        if (tEl) tEl.innerHTML = `<span class="t-final">${esc(pendingTranscriptUiText)}</span>`;
+      }
       ipcRenderer.send('interviewer-interim', pendingTranscriptUiText);
     }, 30);
   }
@@ -3373,7 +3380,9 @@ async function acquireInterviewAudioStreams(isPracticeMode, micTag) {
   sysStream = captured.sysStream;
   audioOnlyStream = captured.audioOnlyStream;
   micStream = micRes.value;
-  loadAudioDevices().catch(() => {});
+  if (!$('micDeviceSelect')?.options?.length) {
+    loadAudioDevices().catch(() => {});
+  }
   setActiveMicLabel(getTrackLabel(micStream));
   if (sysStream) logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached!');
   return { sysStream, audioOnlyStream };
@@ -5429,7 +5438,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
               cleanAnswerStreamed = currentVisibleAnswer.length;
               ipcRenderer.send('answer-chunk', newDelta);
               const nowTime = Date.now();
-              if (lastCtrlLiveUpdate === 0 || nowTime - lastCtrlLiveUpdate > 35) {
+              if (!document.documentElement.classList.contains('ctrl-hidden') && (lastCtrlLiveUpdate === 0 || nowTime - lastCtrlLiveUpdate > 75)) {
                 lastCtrlLiveUpdate = nowTime;
                 const liveAns = $('ctrlLiveAnswer');
                 if (liveAns) {
@@ -5440,7 +5449,9 @@ async function askQuestion(qOverride, imageBase64 = null) {
                 if (manualLive) {
                   manualLive.textContent = currentVisibleAnswer;
                   requestAnimationFrame(() => {
-                    if (manualLive.isConnected) manualLive.scrollTop = manualLive.scrollHeight;
+                    if (manualLive.isConnected && !document.documentElement.classList.contains('ctrl-hidden')) {
+                      manualLive.scrollTop = manualLive.scrollHeight;
+                    }
                   });
                 }
                 if (manualBadge) manualBadge.textContent = '⚡ Streaming…';
@@ -5607,12 +5618,16 @@ function clearAll() {
 }
 
 async function loadSessions() {
-  const sessions = await ipcRenderer.invoke('get-sessions');
+  const summaries = await ipcRenderer.invoke('get-session-summaries');
   const list = $('sessionList');
-  if (!sessions.length) { list.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:12px 0;">No sessions yet.</div>'; return; }
-  list.innerHTML = sessions.map((s, i) => {
+  if (!summaries.length) {
+    list.innerHTML = '<div style="color:var(--text3);font-size:13px;padding:12px 0;">No sessions yet.</div>';
+    window._sessions = [];
+    return;
+  }
+  list.innerHTML = summaries.map((s, i) => {
     const displayName = buildSessionName(s);
-    const qaCount = Array.isArray(s.qa) ? s.qa.length : 0;
+    const qaCount = Number(s.qaCount || 0);
     return `
     <div class="session-card" onclick="viewSession(${i})">
       <div class="stitle">${esc(displayName)}</div>
@@ -5622,7 +5637,7 @@ async function loadSessions() {
       </div>
     </div>`;
   }).join('');
-  window._sessions = sessions;
+  window._sessions = summaries;
 }
 
 function closeSessionModal() {
@@ -5632,8 +5647,16 @@ function closeSessionModal() {
   if (content) content.innerHTML = '';
 }
 
-function viewSession(i) {
-  const s = window._sessions && window._sessions[i];
+async function resolveFullSession(i) {
+  const cached = window._sessions && window._sessions[i];
+  if (cached && Array.isArray(cached.qa)) return cached;
+  const full = await ipcRenderer.invoke('get-session-by-index', i);
+  if (full && window._sessions) window._sessions[i] = full;
+  return full || cached || null;
+}
+
+async function viewSession(i) {
+  const s = await resolveFullSession(i);
   if (!s) return;
 
   $('sessionViewerTitle').textContent = buildSessionName(s);
@@ -5692,7 +5715,8 @@ function viewSession(i) {
 }
 
 async function exportSession(i) {
-  if (!window._sessions || !window._sessions[i]) return;
+  const sessionObj = await resolveFullSession(i);
+  if (!sessionObj) return;
   const btn = $('downloadSessionBtn');
   const origText = btn ? btn.textContent : '⬇ Download PDF';
   if (btn) {
@@ -5700,7 +5724,7 @@ async function exportSession(i) {
     btn.textContent = '⏳ Generating PDF…';
   }
   try {
-    const res = await ipcRenderer.invoke('export-session-pdf', window._sessions[i]);
+    const res = await ipcRenderer.invoke('export-session-pdf', sessionObj);
     if (res && res.saved) {
       setStatus(`✓ Saved ${res.format === 'txt' ? 'text report' : 'PDF'}: ${res.filePath}`);
     } else if (res && !res.canceled) {
