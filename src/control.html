@@ -57,9 +57,8 @@ button:active{transform:scale(0.98);}
 .mic-area{background:var(--bg2);border:1px solid var(--border2);border-radius:10px;padding:14px;}
 .mic-top{display:flex;align-items:center;gap:10px;margin-bottom:12px;}
 .mic-orb{width:40px;height:40px;border-radius:50%;background:var(--bg3);border:1px solid var(--border2);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0;transition:all 0.3s;}
-.mic-orb.active{background:rgba(29,158,117,0.2);border-color:var(--accent);animation:mpulse 1.5s ease-in-out infinite;}
+.mic-orb.active{background:rgba(29,158,117,0.2);border-color:var(--accent);box-shadow:0 0 0 3px rgba(29,158,117,0.22);}
 .mic-orb.error{background:rgba(240,149,149,0.1);border-color:rgba(240,149,149,0.3);}
-@keyframes mpulse{0%,100%{box-shadow:0 0 0 0 rgba(29,158,117,0.4)}50%{box-shadow:0 0 0 8px rgba(29,158,117,0)}}
 .mic-info{flex:1;}
 .mic-status{font-size:13px;font-weight:500;color:var(--text);margin-bottom:2px;}
 .mic-sub{font-size:11px;color:var(--text2);}
@@ -80,7 +79,8 @@ button:active{transform:scale(0.98);}
 
 /* WAVEFORM */
 .waveform{display:flex;align-items:center;gap:2px;height:24px;margin-top:8px;display:none;}
-.wave-bar{width:3px;border-radius:2px;background:var(--accent);transform-origin:bottom;animation:wave 0.8s ease-in-out infinite;}
+.wave-bar{width:3px;border-radius:2px;background:var(--accent);transform-origin:bottom;transform:scaleY(0.45);}
+.waveform.speaking .wave-bar{animation:wave 0.8s ease-in-out infinite;}
 .wave-bar:nth-child(1){animation-delay:0s;height:6px;}
 .wave-bar:nth-child(2){animation-delay:0.1s;height:12px;}
 .wave-bar:nth-child(3){animation-delay:0.2s;height:18px;}
@@ -1053,28 +1053,37 @@ function clearInterviewStartTimers() {
   }
 }
 
-function beginInterviewListening() {
+async function beginInterviewListening() {
   clearInterviewStartTimers();
   warmProviderConnection(currentProvider);
   if (!isListening) {
-    toggleMic();
-    interviewStartTimers.push(setTimeout(() => ipcRenderer.send('mic-state-changed', isListening), 500));
+    await toggleMic();
+  }
+  ipcRenderer.send('mic-state-changed', isListening);
+  if (!isListening) {
+    setStatus('⚠ Mic / STT could not start — check API key or audio device');
+    return;
   }
   ipcRenderer.send('set-control-taskbar', true);
   setStatus('✓ Interview started — listening for questions');
-  // Hide the app window
+  // Hide the app window cleanly once listening is confirmed active
   interviewStartTimers.push(setTimeout(() => {
+    if (!isListening) return;
     ipcRenderer.send('hide-control-window');
     ipcRenderer.send('show-overlay');
     ipcRenderer.send('sync-active-model', { provider: currentProvider, model: PROVIDERS[currentProvider].model });
-  }, 500));
+  }, 180));
 }
 
 async function startFullInterview() {
+  if (isListening || isMicStarting) {
+    endInterview();
+    return;
+  }
   refreshSetupStateFromInputs();
   const shouldStart = await showChatGPTPromptPreview();
   if (shouldStart) {
-    beginInterviewListening();
+    await beginInterviewListening();
   }
 }
 
@@ -1820,8 +1829,19 @@ function saveS(patch) {
   saveSettingsDebounceTimer = setTimeout(flushPendingSettings, 220);
 }
 
-document.addEventListener('visibilitychange', () => {
-  document.documentElement.classList.toggle('ctrl-hidden', document.hidden);
+window._ctrlWindowVisible = true;
+function syncCtrlHiddenClass() {
+  const hidden = document.hidden || window._ctrlWindowVisible === false;
+  document.documentElement.classList.toggle('ctrl-hidden', hidden);
+  if (hidden) {
+    const wf = $('waveform');
+    if (wf) wf.classList.remove('speaking');
+  }
+}
+document.addEventListener('visibilitychange', syncCtrlHiddenClass);
+ipcRenderer.on('control-visibility-changed', (_, vis) => {
+  window._ctrlWindowVisible = !!vis;
+  syncCtrlHiddenClass();
 });
 
 window.addEventListener('beforeunload', () => {
@@ -2466,18 +2486,20 @@ async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn
 }
 
 function pulseWaveform() {
+  if (document.documentElement.classList.contains('ctrl-hidden')) return;
   const wf = $('waveform');
   if (!wf) return;
-  wf.style.opacity = '0.5';
+  wf.classList.add('speaking');
   if (waveformPulseTimer) clearTimeout(waveformPulseTimer);
   waveformPulseTimer = setTimeout(() => {
     waveformPulseTimer = null;
     const el = $('waveform');
-    if (el) el.style.opacity = '1';
-  }, 100);
+    if (el) el.classList.remove('speaking');
+  }, 260);
 }
 
 function scheduleInterviewerUiUpdate(text) {
+  clearMicError();
   pendingTranscriptUiText = text;
   if (!transcriptUiTimer) {
     transcriptUiTimer = setTimeout(() => {
@@ -2677,19 +2699,24 @@ function startAudioWatchdog() {
       }
     }
 
+    const connectors = window.activeSttConnectors;
     if (sttEngine === 'deepgram') {
       if (dgSysSocket && (dgSysSocket.readyState === WebSocket.CLOSING || dgSysSocket.readyState === WebSocket.CLOSED) && systemStream) {
-        connectSysSocket();
+        if (connectors?.reconnectSys) connectors.reconnectSys();
+        else if (window.activeSysReconnectScheduler) window.activeSysReconnectScheduler();
       }
       if (dgSocket && (dgSocket.readyState === WebSocket.CLOSING || dgSocket.readyState === WebSocket.CLOSED) && micStream) {
-        connectMicSocket();
+        if (connectors?.reconnectMic) connectors.reconnectMic();
+        else if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
       }
     } else if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
       if (geminiSysSocket && (geminiSysSocket.readyState === WebSocket.CLOSING || geminiSysSocket.readyState === WebSocket.CLOSED) && systemStream) {
-        connectGeminiSysSocket();
+        if (connectors?.reconnectSys) connectors.reconnectSys();
+        else if (window.activeSysReconnectScheduler) window.activeSysReconnectScheduler();
       }
       if (geminiSocket && (geminiSocket.readyState === WebSocket.CLOSING || geminiSocket.readyState === WebSocket.CLOSED) && micStream) {
-        connectGeminiMicSocket();
+        if (connectors?.reconnectMic) connectors.reconnectMic();
+        else if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
       }
     }
   }, 15000);
@@ -3379,6 +3406,9 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     const delay = customDelay !== null ? customDelay : Math.min(20000, 1500 * Math.pow(1.5, micReconnectAttempts) + Math.random() * 500);
     micReconnectAttempts++;
     console.log(`[Gemini STT] Scheduling mic reconnect attempt #${micReconnectAttempts} in ${Math.round(delay)}ms`);
+    if (micReconnectAttempts >= 3) {
+      showMicError(`Gemini STT mic disconnected (retry #${micReconnectAttempts}). Check Google API key or internet.`);
+    }
     micReconnectTimer = setTimeout(async () => {
       if (!isListening || window.isSystemSuspended) return;
       await ensureLiveMicStream();
@@ -3396,6 +3426,9 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     const delay = customDelay !== null ? customDelay : Math.min(20000, 1500 * Math.pow(1.5, sysReconnectAttempts) + Math.random() * 500);
     sysReconnectAttempts++;
     console.log(`[Gemini STT] Scheduling sys reconnect attempt #${sysReconnectAttempts} in ${Math.round(delay)}ms`);
+    if (sysReconnectAttempts >= 3) {
+      showMicError(`Gemini STT audio stream disconnected (retry #${sysReconnectAttempts}). Check Google API key or internet.`);
+    }
     sysReconnectTimer = setTimeout(() => {
       if (!isListening || window.isSystemSuspended) return;
       connectGeminiSysSocket();
@@ -3657,6 +3690,10 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
 
   window.activeMicReconnectScheduler = scheduleGeminiMicReconnect;
   window.activeSysReconnectScheduler = scheduleGeminiSysReconnect;
+  window.activeSttConnectors = {
+    reconnectSys: connectGeminiSysSocket,
+    reconnectMic: () => { if (!isPracticeMode) connectGeminiMicSocket(); }
+  };
   window.activeGeminiReconnect = () => {
     connectGeminiSysSocket();
     if (!isPracticeMode) connectGeminiMicSocket();
@@ -3730,6 +3767,9 @@ async function startDeepgramMic(apiKey) {
     const delay = customDelay !== null ? customDelay : Math.min(20000, 1500 * Math.pow(1.5, micReconnectAttempts) + Math.random() * 500);
     micReconnectAttempts++;
     console.log(`[Deepgram STT] Scheduling mic reconnect attempt #${micReconnectAttempts} in ${Math.round(delay)}ms`);
+    if (micReconnectAttempts >= 3) {
+      showMicError(`Deepgram mic STT reconnecting (attempt #${micReconnectAttempts}). Verify your Deepgram API key or internet connection.`);
+    }
 
     micReconnectTimer = setTimeout(async () => {
       if (!isListening || window.isSystemSuspended) return;
@@ -3755,6 +3795,9 @@ async function startDeepgramMic(apiKey) {
     const delay = customDelay !== null ? customDelay : Math.min(20000, 1500 * Math.pow(1.5, sysReconnectAttempts) + Math.random() * 500);
     sysReconnectAttempts++;
     console.log(`[Deepgram STT] Scheduling sys reconnect attempt #${sysReconnectAttempts} in ${Math.round(delay)}ms`);
+    if (sysReconnectAttempts >= 3) {
+      showMicError(`Deepgram system-audio STT reconnecting (attempt #${sysReconnectAttempts}). Verify your Deepgram API key or internet connection.`);
+    }
 
     sysReconnectTimer = setTimeout(() => {
       if (!isListening || window.isSystemSuspended || !systemStream) return;
@@ -3972,6 +4015,10 @@ async function startDeepgramMic(apiKey) {
 
   window.activeMicReconnectScheduler = scheduleMicReconnect;
   window.activeSysReconnectScheduler = scheduleSysReconnect;
+  window.activeSttConnectors = {
+    reconnectMic: connectMicSocket,
+    reconnectSys: () => { if (systemStream) connectSysSocket(); }
+  };
   window.activeDeepgramReconnect = () => {
     connectMicSocket();
     if (systemStream) connectSysSocket();
@@ -4128,6 +4175,7 @@ function stopMic() {
   window.activeSysReconnectScheduler = null;
   window.activeDeepgramReconnect = null;
   window.activeGeminiReconnect = null;
+  window.activeSttConnectors = null;
   try { recognition && recognition.stop(); } catch {}
   [mediaRecorder, systemMediaRecorder, sysMediaRecorder].forEach(stopRecorderSafely);
   safeStopStream(micStream);
@@ -4162,11 +4210,13 @@ function stopMic() {
     $('startInterviewBtn').classList.remove('active');
     $('startInterviewBtn').innerHTML = '⚡ Start Interview';
   }
+  $('waveform').classList.remove('speaking');
   $('waveform').style.display = 'none';
   $('micOrb').className = 'mic-orb';
   $('micOrb').textContent = '🎤';
   $('micStatus').textContent = 'Ready to listen';
   $('micSub').textContent = 'Click Start to enable microphone';
+  ipcRenderer.send('mic-state-changed', false);
   setStatus('Mic stopped');
 }
 
@@ -4278,6 +4328,11 @@ function showChatGPTPromptPreview(force = false) {
   const textArea = $('chatgptPromptText');
   const meta = $('chatgptPromptMeta');
   if (!modal || !textArea) return Promise.resolve(true);
+
+  if (promptPreviewResolve) {
+    try { promptPreviewResolve(false); } catch (_) {}
+    promptPreviewResolve = null;
+  }
 
   try {
     const prompt = buildChatGPTSystemPrompt('', true);
@@ -6312,6 +6367,14 @@ function copyMobileQrUrl() {
     setStatus('📋 Mobile mirror link copied');
   } catch (_) {}
 }
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  if ($('chatgptPromptPreview')?.style.display === 'flex') cancelChatGPTPromptPreview();
+  else if ($('sessionViewerModal')?.style.display === 'flex') closeSessionModal();
+  else if ($('deepseekWebModal')?.style.display === 'flex') closeDeepseekWebSearchModal();
+  else if ($('mobileQrModal')?.style.display === 'flex') closeMobileQrModal();
+});
 
 </script>
 

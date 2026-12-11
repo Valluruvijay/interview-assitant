@@ -346,17 +346,55 @@ function applyContentProtection(win) {
   }
 }
 
+function rectsOverlap(a, b) {
+  if (!a || !b) return false;
+  return a.x < (b.x + b.width) && (a.x + a.width) > b.x && a.y < (b.y + b.height) && (a.y + a.height) > b.y;
+}
+
+function syncControlVisibility(isVisible) {
+  if (controlWin && !controlWin.isDestroyed()) {
+    safeSend(controlWin, 'control-visibility-changed', Boolean(isVisible));
+  }
+}
+
+function lowerOverlayIfOverlappingControl() {
+  if (!overlayWin || overlayWin.isDestroyed() || !overlayVisible) return;
+  if (!controlWin || controlWin.isDestroyed() || !controlWin.isVisible()) return;
+  try {
+    if (rectsOverlap(controlWin.getBounds(), overlayWin.getBounds())) {
+      overlayWin.setAlwaysOnTop(false);
+    }
+  } catch (_) {}
+}
+
+function restoreOverlayTopMost() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  try {
+    overlayWin.setAlwaysOnTop(true, 'screen-saver', 1);
+  } catch (_) {}
+}
+
 function showControlWindowSafe(shouldFocus = false) {
   if (!controlWin || controlWin.isDestroyed()) return;
   applyContentProtection(controlWin);
+  // Ensure an always-on-top overlay overlapping controlWin does not swallow clicks on tabs/inputs.
+  if (overlayWin && !overlayWin.isDestroyed() && overlayVisible) {
+    try {
+      if (rectsOverlap(controlWin.getBounds(), overlayWin.getBounds())) {
+        overlayWin.setAlwaysOnTop(false);
+      }
+    } catch (_) {}
+  }
   if (shouldFocus) {
     controlWin.show();
     controlWin.focus();
   } else {
     controlWin.showInactive();
   }
+  try { controlWin.moveTop(); } catch (_) {}
   controlWin.setSkipTaskbar(false);
   applyContentProtection(controlWin);
+  syncControlVisibility(true);
 }
 
 function createOverlay() {
@@ -588,6 +626,23 @@ function createControl() {
     }
   }, 1000);
 
+  controlWin.on('show', () => syncControlVisibility(true));
+  controlWin.on('restore', () => syncControlVisibility(true));
+  controlWin.on('hide', () => {
+    syncControlVisibility(false);
+    restoreOverlayTopMost();
+  });
+  controlWin.on('minimize', () => {
+    syncControlVisibility(false);
+    restoreOverlayTopMost();
+  });
+  controlWin.on('focus', () => lowerOverlayIfOverlappingControl());
+  controlWin.on('blur', () => {
+    if (overlayVisible && (!controlWin || controlWin.isDestroyed() || !controlWin.isFocused())) {
+      restoreOverlayTopMost();
+    }
+  });
+
   controlWin.on('closed', () => {
     console.log('[MAIN] controlWin was closed by user or system');
     if (readyShowFallbackTimer) { clearTimeout(readyShowFallbackTimer); readyShowFallbackTimer = null; }
@@ -717,13 +772,15 @@ function toggleControlPanel() {
       // Hide Control Panel & REVERT focus to Overlay Window
       controlWin.setSkipTaskbar(true);
       controlWin.hide();
+      syncControlVisibility(false);
+      restoreOverlayTopMost();
 
       if (overlayWin && !overlayWin.isDestroyed()) {
         setOverlayVisible(true);
       }
     } else {
-      // Bring Control Panel to front
-      showControlWindowSafe(false);
+      // Bring Control Panel to front cleanly above overlay if overlapping
+      showControlWindowSafe(!antiTabSwitchShield);
     }
   } else {
     createControl();
@@ -991,7 +1048,9 @@ ipcMain.on('hide-control-window', () => {
   if (controlWin && !controlWin.isDestroyed()) {
     controlWin.setSkipTaskbar(true);
     controlWin.hide();
+    syncControlVisibility(false);
   }
+  restoreOverlayTopMost();
 });
 let preCollapseBounds = null;
 ipcMain.on('toggle-collapse-overlay', () => {
@@ -1014,9 +1073,11 @@ ipcMain.on('show-overlay', () => {
   if (controlWin && !controlWin.isDestroyed()) {
     controlWin.setSkipTaskbar(true);
     controlWin.hide();
+    syncControlVisibility(false);
   }
   if (overlayWin && !overlayWin.isDestroyed()) {
     overlayWin.setSkipTaskbar(true);
+    restoreOverlayTopMost();
     setOverlayVisible(true);
   }
 });
@@ -1028,7 +1089,7 @@ ipcMain.on('hide-overlay', () => {
 });
 
 ipcMain.on('show-control-window', () => {
-  showControlWindowSafe(false);
+  showControlWindowSafe(!antiTabSwitchShield);
 });
 
 ipcMain.on('move-overlay-to-display', (_, displayIndex) => {
