@@ -585,8 +585,9 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
       <div class="lbl">Speech-to-Text Engine (STT)</div>
       <div style="display:flex; gap:10px; margin-bottom:8px;">
         <select id="sttEngineSelect" style="flex:1; padding:6px; font-size:12px; font-weight:600;" onchange="handleSttEngineChange()">
-          <option value="gemini38">Gemini 3.8 Live (Google Key)</option>
+          <option value="gemini-transcribe-live-1">Gemini Transcribe Live 1 (Google Key)</option>
           <option value="gemini">Gemini 3.5 Transcribe Live (Google Key)</option>
+          <option value="gemini38">Gemini 3.8 Live (Google Key)</option>
           <option value="deepgram">Deepgram Nova-3</option>
         </select>
       </div>
@@ -1238,7 +1239,7 @@ function handleAiProviderChange() {
 
 function updateSttKeySyncUI() {
   const isGeminiAI = (currentProvider === 'gemini' || currentProvider === 'gemini2');
-  const isGeminiStt = (sttEngine === 'gemini' || sttEngine === 'gemini38');
+  const isGeminiStt = isGeminiSttEngine(sttEngine);
   const autoMsg = $('geminiSttKeyAutoMsg');
   const keyInput = $('geminiSttApiKey');
   if (autoMsg && keyInput) {
@@ -2190,6 +2191,29 @@ let sysMediaRecorder = null;
 let dgSystemSocket = null;
 let dgHeartbeatTimer = null;
 let sttEngine = 'deepgram';
+const GEMINI_STT_ENGINES = {
+  'gemini-transcribe-live-1': {
+    model: 'models/gemini-transcribe-live-1',
+    label: 'Gemini Transcribe Live 1',
+    hint: 'Gemini Transcribe Live 1 delivers low-latency real-time streaming STT with smart transcription and noise robustness using your Google AI Studio key.'
+  },
+  gemini: {
+    model: 'models/gemini-3.5-transcribe-live',
+    label: 'Gemini 3.5 Transcribe Live',
+    hint: 'Gemini 3.5 Transcribe Live provides continuous streaming STT with smart formatting and filler-word removal using your Google AI Studio key.'
+  },
+  gemini38: {
+    model: 'models/gemini-3.8-live',
+    label: 'Gemini 3.8 Live',
+    hint: 'Gemini 3.8 Live provides real-time multimodal audio streaming STT using your Google AI Studio key.'
+  }
+};
+function isGeminiSttEngine(engine) {
+  return Boolean(engine && GEMINI_STT_ENGINES[engine]);
+}
+function getGeminiSttConfig(engine) {
+  return (engine && GEMINI_STT_ENGINES[engine]) || null;
+}
 let geminiSocket = null;
 let geminiSysSocket = null;
 let geminiAudioCtx = null;
@@ -2654,7 +2678,7 @@ function scheduleSelfHealingRestart(reason = 'audio-health-check') {
       } catch (_) {}
 
       // 5. Reconnect active STT engine with fresh stream
-      if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
+      if (isGeminiSttEngine(sttEngine)) {
         if (window.activeGeminiReconnect) window.activeGeminiReconnect();
       } else {
         if (window.activeDeepgramReconnect) window.activeDeepgramReconnect();
@@ -2709,7 +2733,7 @@ function startAudioWatchdog() {
         if (connectors?.reconnectMic) connectors.reconnectMic();
         else if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
       }
-    } else if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
+    } else if (isGeminiSttEngine(sttEngine)) {
       if (geminiSysSocket && (geminiSysSocket.readyState === WebSocket.CLOSING || geminiSysSocket.readyState === WebSocket.CLOSED) && systemStream) {
         if (connectors?.reconnectSys) connectors.reconnectSys();
         else if (window.activeSysReconnectScheduler) window.activeSysReconnectScheduler();
@@ -2728,14 +2752,11 @@ function handleSttEngineChange() {
   if (!sel) return;
   sttEngine = sel.value;
   saveS({ sttEngine });
-  if (sttEngine === 'gemini38') {
+  const gemCfg = getGeminiSttConfig(sttEngine);
+  if (gemCfg) {
     if ($('geminiSttRow')) $('geminiSttRow').style.display = 'flex';
     if ($('deepgramSttRow')) $('deepgramSttRow').style.display = 'none';
-    if ($('sttEngineHint')) $('sttEngineHint').textContent = 'Gemini 3.8 Live provides real-time multimodal audio streaming STT using your Google AI Studio key.';
-  } else if (sttEngine === 'gemini') {
-    if ($('geminiSttRow')) $('geminiSttRow').style.display = 'flex';
-    if ($('deepgramSttRow')) $('deepgramSttRow').style.display = 'none';
-    if ($('sttEngineHint')) $('sttEngineHint').textContent = 'Gemini 3.5 Transcribe Live provides continuous streaming STT with smart formatting using your Google AI Studio key.';
+    if ($('sttEngineHint')) $('sttEngineHint').textContent = gemCfg.hint;
   } else {
     if ($('geminiSttRow')) $('geminiSttRow').style.display = 'none';
     if ($('deepgramSttRow')) $('deepgramSttRow').style.display = 'flex';
@@ -2966,7 +2987,8 @@ async function startMic() {
   if (isMicStarting || isListening) return;
   isMicStarting = true;
   try {
-    if (sttEngine === 'gemini' || sttEngine === 'gemini38') {
+    const gemStt = getGeminiSttConfig(sttEngine);
+    if (gemStt) {
       let geminiKey = ($('geminiSttApiKey')?.value?.trim()?.startsWith('AIza') ? $('geminiSttApiKey').value.trim() : '') ||
                       (window._rawSettings?.geminiSttApiKey?.startsWith('AIza') ? window._rawSettings.geminiSttApiKey : '') ||
                       (window._rawSettings?.apiKeys?.gemini?.startsWith('AIza') ? window._rawSettings.apiKeys.gemini : '') ||
@@ -2974,8 +2996,8 @@ async function startMic() {
                       (envConfig?.savedApiKeys?.gemini?.startsWith('AIza') ? envConfig.savedApiKeys.gemini : '') ||
                       (envConfig?.savedApiKeys?.gemini2?.startsWith('AIza') ? envConfig.savedApiKeys.gemini2 : '') ||
                       ($('apiKey')?.value?.trim()?.startsWith('AIza') ? $('apiKey').value.trim() : '');
-      const modelTag = sttEngine === 'gemini38' ? 'models/gemini-3.8-live' : 'models/gemini-3.5-transcribe-live';
-      const label = sttEngine === 'gemini38' ? 'Gemini 3.8 Live' : 'Gemini 3.5 Transcribe Live';
+      const modelTag = gemStt.model;
+      const label = gemStt.label;
       if (!geminiKey) {
         showMicError(`Please enter your Google AI Studio API Key for ${label}.`);
         return;
@@ -2985,7 +3007,7 @@ async function startMic() {
         return;
       }
       console.log(`[Audio] Starting ${label} STT (${modelTag})...`);
-      await startGeminiLiveMic(geminiKey, modelTag);
+      await startGeminiLiveMic(geminiKey, modelTag, label);
     } else {
       // Deepgram Nova-3 — never embed or fall back to hardcoded keys in source
       const dgKey = ($('deepgramApiKey')?.value?.trim()) ||
@@ -3357,9 +3379,29 @@ async function acquireInterviewAudioStreams(isPracticeMode, micTag) {
   return { sysStream, audioOnlyStream };
 }
 
-async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcribe-live') {
+function buildGeminiSttSetupPayload(modelName) {
+  const isTranscribeOnly = /transcribe/i.test(modelName);
+  const setup = {
+    model: modelName,
+    generationConfig: {
+      responseModalities: [isTranscribeOnly ? 'TEXT' : 'AUDIO'],
+      temperature: 0
+    },
+    inputAudioTranscription: {},
+    systemInstruction: {
+      parts: [{ text: "You are a speech-to-text engine, not an assistant. Transcribe the incoming audio verbatim. Never answer, teach, coach, greet, explain, or continue the conversation. Never add words that were not spoken. Output only the speaker's exact words. If no speech is present, output nothing." }]
+    }
+  };
+  if (!isTranscribeOnly) {
+    setup.outputAudioTranscription = {};
+  }
+  return { setup };
+}
+
+async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcribe-live', engineLabel = '') {
   const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
-  if (!apiKey) { showMicError('Enter your Google Gemini API key first for Gemini 3.5 Transcribe Live.'); return; }
+  const sttLabel = engineLabel || getGeminiSttConfig(sttEngine)?.label || 'Gemini Live STT';
+  if (!apiKey) { showMicError(`Enter your Google Gemini API key first for ${sttLabel}.`); return; }
   geminiSysCommitted = '';
   geminiSysTurnText = '';
   geminiMicTurnText = '';
@@ -3384,7 +3426,7 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     $('startInterviewBtn').innerHTML = '⚡ Interview Running...';
   }
   $('micOrb').className = 'mic-orb active';
-  $('micStatus').textContent = isPracticeMode ? 'Practice Mode (Mic asks questions)' : (sysStream ? 'Live Mode (Gemini 3.5 Transcribe Active)' : 'Live Mode (Mic Active)');
+  $('micStatus').textContent = isPracticeMode ? 'Practice Mode (Mic asks questions)' : (sysStream ? `Live Mode (${sttLabel} Active)` : 'Live Mode (Mic Active)');
   $('waveform').style.display = 'flex';
   clearMicError();
   if (!isPracticeMode && !sysStream) {
@@ -3452,23 +3494,10 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           safeCloseSocket(sock);
           return;
         }
-        logDebug('✅ Gemini 3.5 Transcribe Live (System) WebSocket OPENED!');
+        logDebug(`✅ ${sttLabel} (System) WebSocket OPENED!`);
         sysReconnectAttempts = 0;
-        const setupMsg = {
-          setup: {
-            model: modelName,
-            generationConfig: {
-              responseModalities: [/transcribe/i.test(modelName) ? "TEXT" : "AUDIO"],
-              temperature: 0
-            },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            systemInstruction: {
-              parts: [{ text: "You are a speech-to-text engine, not an assistant. Transcribe the incoming audio verbatim. Never answer, teach, coach, greet, explain, or continue the conversation. Never add words that were not spoken. Output only the speaker's exact words. If no speech is present, output nothing." }]
-            }
-          }
-        };
-        sock.send(JSON.stringify(setupMsg));
+        clearMicError();
+        sock.send(JSON.stringify(buildGeminiSttSetupPayload(modelName)));
 
         try {
           const canReuseSysPipeline = Boolean(
@@ -3507,7 +3536,7 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           const data = JSON.parse(await wsPayload(msg));
           if (data.setupComplete) {
             geminiSysSetupDone = true;
-            logDebug('✅ Gemini 3.5 Transcribe Live (System) Setup Complete!');
+            logDebug(`✅ ${sttLabel} (System) Setup Complete!`);
             return;
           }
           if (data.error) {
@@ -3519,7 +3548,9 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
 
           const sc = data?.serverContent;
           const modelParts = sc?.modelTurn?.parts?.map(p => p.text).filter(Boolean).join(' ') || '';
-          const inputText = (sc?.interimInputTranscription?.text || sc?.inputTranscription?.text || modelParts || '').trim();
+          const interimText = (sc?.interimInputTranscription?.text || '').trim();
+          const finalSegment = (sc?.inputTranscription?.text || '').trim();
+          const hasTextUpdate = Boolean(interimText || finalSegment || modelParts);
 
           if (isGenerating) {
             geminiSysTurnText = '';
@@ -3532,18 +3563,27 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             geminiSysTurnText = '';
           }
 
-          if (inputText) {
-            geminiSysTurnText = inputText;
-            finalTranscript = appendCappedTranscript(geminiSysCommitted, geminiSysTurnText);
+          if (hasTextUpdate) {
+            if (finalSegment) {
+              geminiSysCommitted = appendCappedTranscript(geminiSysCommitted, finalSegment);
+              geminiSysTurnText = '';
+              finalTranscript = geminiSysCommitted;
+            } else {
+              geminiSysTurnText = interimText || modelParts;
+              finalTranscript = appendCappedTranscript(geminiSysCommitted, geminiSysTurnText);
+            }
 
             pulseWaveform();
             scheduleInterviewerUiUpdate(finalTranscript);
             window.currentInterviewerText = finalTranscript;
 
             if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
-            const geminiActivityEnd = (data?.voiceActivity?.type === 'ACTIVITY_END') || !!sc?.turnComplete;
+            const geminiEndSignal = (data?.voiceActivity?.type === 'ACTIVITY_END') || !!sc?.turnComplete || !!sc?.generationComplete;
             if (!isLongQuestionMode && !isGenerating && finalTranscript.length > 5) {
-              const triggerWait = geminiActivityEnd ? Math.min(silenceDelayMs, 320) : silenceDelayMs;
+              // Avoid cutting off interim partials mid-question before final segment or VAD end arrives
+              const triggerWait = geminiEndSignal
+                ? Math.min(silenceDelayMs, 260)
+                : (finalSegment ? silenceDelayMs : Math.max(silenceDelayMs, 1800));
               window.sysSilenceTimer = setTimeout(() => {
                 if (isListening && !isGenerating && finalTranscript.length > 5) {
                   console.log('[Fallback] Triggering answer via Gemini silence timer');
@@ -3553,16 +3593,18 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             }
           }
 
-          if (data?.voiceActivity?.type === 'ACTIVITY_END' && geminiSysTurnText) {
-            geminiSysCommitted = appendCappedTranscript(geminiSysCommitted, geminiSysTurnText);
-            geminiSysTurnText = '';
-            finalTranscript = geminiSysCommitted;
-            window.currentInterviewerText = finalTranscript;
+          if ((data?.voiceActivity?.type === 'ACTIVITY_END' || sc?.turnComplete || sc?.generationComplete) && (geminiSysTurnText || finalTranscript)) {
+            if (geminiSysTurnText) {
+              geminiSysCommitted = appendCappedTranscript(geminiSysCommitted, geminiSysTurnText);
+              geminiSysTurnText = '';
+              finalTranscript = geminiSysCommitted;
+              window.currentInterviewerText = finalTranscript;
+            }
             if (!isLongQuestionMode && !isGenerating && finalTranscript.length > 5) {
               if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
               window.sysSilenceTimer = setTimeout(() => {
                 if (isListening && !isGenerating && finalTranscript.length > 5) triggerAnswer();
-              }, Math.min(silenceDelayMs, 320));
+              }, Math.min(silenceDelayMs, 260));
             }
           }
         } catch (e) {
@@ -3571,8 +3613,8 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
       };
 
       sock.onerror = () => {
-        logDebug('❌ Gemini 3.5 Transcribe Live socket error');
-        showMicError('Gemini Transcribe socket error. Check your Google API key and internet connection.');
+        logDebug(`❌ ${sttLabel} socket error`);
+        showMicError(`${sttLabel} socket error. Check your Google API key and internet connection.`);
       };
 
       sock.onclose = (e) => {
@@ -3605,18 +3647,8 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           return;
         }
         micReconnectAttempts = 0;
-        const setupMsg = {
-          setup: {
-            model: modelName,
-            generationConfig: { responseModalities: [/transcribe/i.test(modelName) ? "TEXT" : "AUDIO"], temperature: 0 },
-            inputAudioTranscription: {},
-            outputAudioTranscription: {},
-            systemInstruction: {
-              parts: [{ text: "You are a speech-to-text engine, not an assistant. Transcribe the incoming audio verbatim. Never answer, teach, coach, greet, explain, or continue the conversation. Never add words that were not spoken. Output only the speaker's exact words. If no speech is present, output nothing." }]
-            }
-          }
-        };
-        sock.send(JSON.stringify(setupMsg));
+        clearMicError();
+        sock.send(JSON.stringify(buildGeminiSttSetupPayload(modelName)));
 
         try {
           const canReuseMicPipeline = Boolean(
@@ -3662,20 +3694,33 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           }
           const sc = data?.serverContent;
           const modelParts = sc?.modelTurn?.parts?.map(p => p.text).filter(Boolean).join(' ') || '';
-          const inputText = (sc?.interimInputTranscription?.text || sc?.inputTranscription?.text || modelParts || '').trim();
-          if (inputText) {
-            geminiMicTurnText = inputText;
-            candidateTranscript = appendCappedTranscript(candidateFinalTranscript, geminiMicTurnText, 4000);
+          const interimText = (sc?.interimInputTranscription?.text || '').trim();
+          const finalSegment = (sc?.inputTranscription?.text || '').trim();
+          if (finalSegment) {
+            geminiMicTurnText = '';
+            candidateFinalTranscript = appendCappedTranscript(candidateFinalTranscript, finalSegment, 4000);
+            candidateTranscript = candidateFinalTranscript;
             ipcRenderer.send('candidate-interim', candidateTranscript);
+          } else {
+            const liveChunk = (interimText || modelParts || '').trim();
+            if (liveChunk) {
+              geminiMicTurnText = liveChunk;
+              candidateTranscript = appendCappedTranscript(candidateFinalTranscript, geminiMicTurnText, 4000);
+              ipcRenderer.send('candidate-interim', candidateTranscript);
+            }
           }
-          const micTurnEnded = (data?.voiceActivity?.type === 'ACTIVITY_END') || sc?.turnComplete;
-          if (micTurnEnded && geminiMicTurnText) {
-            const utterance = appendCappedTranscript(candidateFinalTranscript, geminiMicTurnText, 4000);
+          const micTurnEnded = (data?.voiceActivity?.type === 'ACTIVITY_END') || sc?.turnComplete || (!!finalSegment && !!sc?.generationComplete);
+          if (micTurnEnded && (geminiMicTurnText || candidateFinalTranscript)) {
+            const utterance = geminiMicTurnText
+              ? appendCappedTranscript(candidateFinalTranscript, geminiMicTurnText, 4000)
+              : candidateFinalTranscript.trim();
             geminiMicTurnText = '';
             candidateFinalTranscript = '';
             candidateTranscript = '';
-            ipcRenderer.send('candidate-spoke', utterance);
-            pushCandidateLog(utterance);
+            if (utterance) {
+              ipcRenderer.send('candidate-spoke', utterance);
+              pushCandidateLog(utterance);
+            }
           }
         } catch(_) {}
       };
@@ -3741,9 +3786,13 @@ async function startDeepgramMic(apiKey) {
   if (!sessionStart) { sessionStart = new Date().toISOString(); currentSessionQA = []; }
   ipcRenderer.send('mic-state-changed', true);
 
-  const selectedTerms = Array.from(selectedTechs || []).filter(Boolean).slice(0, 25);
+  const selectedTerms = Array.from(selectedTechs || [])
+    .map(t => String(t || '').replace(/[\r\n]+/g, ' ').trim())
+    .filter(Boolean)
+    .slice(0, 25);
   const keytermParam = selectedTerms.map(t => 'keyterm=' + encodeURIComponent(t)).join('&');
-  const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=250&utterance_end_ms=900${keytermParam ? '&' + keytermParam : ''}`;
+  // Deepgram enforces utterance_end_ms >= 1000 (minimum step size 1000ms); values < 1000 return HTTP 400.
+  const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=250&utterance_end_ms=1000${keytermParam ? '&' + keytermParam : ''}`;
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
 
   // KEEP-ALIVE TIMER
@@ -3822,8 +3871,10 @@ async function startDeepgramMic(apiKey) {
           safeCloseSocket(sock);
           return;
         }
+        sock._openedOnce = true;
         logDebug('✅ Deepgram WebSocket (Mic) OPENED!');
         micReconnectAttempts = 0;
+        clearMicError();
         try {
           stopRecorderSafely(mediaRecorder);
           mediaRecorder = new MediaRecorder(micStream, { mimeType });
@@ -3925,6 +3976,9 @@ async function startDeepgramMic(apiKey) {
       sock.onclose = (e) => {
         if (dgSocket === sock) stopRecorderSafely(mediaRecorder);
         logDebug(`⚠ Deepgram mic socket closed (${e.code || 'no-code'}). Reconnecting with backoff...`);
+        if (!sock._openedOnce && isListening) {
+          setStatus('⚠ Deepgram mic handshake failed — retrying…');
+        }
         if (isListening && !window.isSystemSuspended) {
           scheduleMicReconnect();
         }
@@ -3949,8 +4003,10 @@ async function startDeepgramMic(apiKey) {
           safeCloseSocket(sock);
           return;
         }
+        sock._openedOnce = true;
         logDebug('✅ Deepgram WebSocket (System) OPENED!');
         sysReconnectAttempts = 0;
+        clearMicError();
         try {
           stopRecorderSafely(sysMediaRecorder);
           sysMediaRecorder = new MediaRecorder(audioOnlyStream, { mimeType });
