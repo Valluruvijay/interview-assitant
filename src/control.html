@@ -640,8 +640,8 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
     <div class="sec">
       <div class="lbl">Auto-Answer Delay (seconds)</div>
       <div class="slider-row">
-        <input type="range" min="1.0" max="5.0" value="1.2" step="0.1" id="delaySlider" oninput="setDelayThreshold(this.value)" />
-        <span class="slider-val" id="delayVal">1.2 s</span>
+        <input type="range" min="0.4" max="3.5" value="0.7" step="0.1" id="delaySlider" oninput="setDelayThreshold(this.value)" />
+        <span class="slider-val" id="delayVal">0.7 s</span>
       </div>
     </div>
     <div class="sec">
@@ -757,10 +757,10 @@ let finalTranscript = '';
 let candidateTranscript = '';
 let candidateFinalTranscript = '';
 let silenceTimer = null;
-// Single source of truth: trigger the AI answer exactly 1.2s after the interviewer pauses
-const PAUSE_MS = 1200;
+// Fast endpoint trigger baseline: 0.7s pause after speech ends
+const PAUSE_MS = 700;
 let silenceThresholdDb = -45;
-let silenceDelayMs = 1200;
+let silenceDelayMs = 700;
 let isGenerating = false;
 let isLongQuestionMode = false;
 let activeAbortController = null;
@@ -1055,6 +1055,7 @@ function clearInterviewStartTimers() {
 
 function beginInterviewListening() {
   clearInterviewStartTimers();
+  warmProviderConnection(currentProvider);
   if (!isListening) {
     toggleMic();
     interviewStartTimers.push(setTimeout(() => ipcRenderer.send('mic-state-changed', isListening), 500));
@@ -1222,6 +1223,7 @@ function handleAiProviderChange() {
   populateAiModels(provider);
   saveS({ provider });
   updateSttKeySyncUI();
+  warmProviderConnection(provider);
   setStatus('Switched AI Provider to ' + provider.toUpperCase());
 }
 
@@ -1408,6 +1410,7 @@ function handleChatgptResponsesToggle(enabled) {
 
 function handleChatgptFastTierToggle(enabled) {
   window.chatgptFastTierEnabled = !!enabled;
+  window._chatgptFastTierRejected = false;
   saveS({ chatgptFastTier: window.chatgptFastTierEnabled });
   const badge = $('chatgptFastTierBadge');
   if (badge) {
@@ -1746,8 +1749,28 @@ async function mockAskQuestion(question) {
   renderSelectedTechs();
   updateUsage();
   loadAudioDevices();
+  // Warm TLS/HTTP connection for selected AI provider so Q1 starts fast
+  warmProviderConnection(currentProvider);
   ipcRenderer.send('sync-active-model', { provider: currentProvider, model: PROVIDERS[currentProvider].model });
 })();
+
+function warmProviderConnection(provider = currentProvider) {
+  try {
+    const cfg = PROVIDERS[provider];
+    if (!cfg || !cfg.apiBase) return;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, 2500);
+    fetch(cfg.apiBase, { method: 'HEAD', signal: ctrl.signal })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
+  } catch (_) {}
+}
+
+function shouldAutoSearchWeb(question) {
+  const s = String(question || '');
+  if (/https?:\/\/[^\s"'<>]+/i.test(s)) return true;
+  return /\b(202[5-9]|release notes?|changelog|whats?\s+new|latest version|current version|latest pricing|search\s+the\s+web|look\s+up\s+online)\b/i.test(s);
+}
 
 // ── SAVE HELPERS ──────────────────────────────────────────
 let pendingSettingsPatch = {};
@@ -2068,8 +2091,8 @@ function buildResumeContext(question) {
   if (!resumeFiles.length) return '';
   const file = resumeFiles[0];
   if (!file || !file.chunks.length) return '';
-  // If short resume, return all text
-  if (file.text && file.text.length <= 9000) {
+  // If short resume, return all text (capped to keep TTFT fast)
+  if (file.text && file.text.length <= 5500) {
     return file.text;
   }
   // Otherwise perform search-weighted retrieval using pre-lowercased chunks
@@ -2083,10 +2106,10 @@ function buildResumeContext(question) {
   });
   return scored
     .sort((a, b) => b.score - a.score)
-    .slice(0, 5)
+    .slice(0, 3)
     .map(item => item.text)
     .join('\n\n')
-    .slice(0, 9000);
+    .slice(0, 5500);
 }
 
 function buildReferenceContext(question) {
@@ -2108,10 +2131,10 @@ function buildReferenceContext(question) {
   }
   return scored
     .sort((a, b) => b.score - a.score)
-    .slice(0, 8)
+    .slice(0, 5)
     .map(item => `Source: ${item.file}${item.index != null ? ` chunk ${item.index + 1}` : ''}\n${item.text}`)
     .join('\n\n---\n\n')
-    .slice(0, 12000);
+    .slice(0, 6000);
 }
 
 function tokenizeForSearch(value) {
@@ -2350,7 +2373,7 @@ const GEMINI_PCM_WORKLET_CODE = `
 class Pcm16WorkletProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this._buf = new Int16Array(4096);
+    this._buf = new Int16Array(1024);
     this._pos = 0;
   }
   process(inputs) {
@@ -2362,7 +2385,7 @@ class Pcm16WorkletProcessor extends AudioWorkletProcessor {
       this._buf[this._pos++] = s < 0 ? s * 0x8000 : s * 0x7FFF;
       if (this._pos >= this._buf.length) {
         const out = this._buf;
-        this._buf = new Int16Array(4096);
+        this._buf = new Int16Array(1024);
         this._pos = 0;
         this.port.postMessage(out.buffer, [out.buffer]);
       }
@@ -2408,8 +2431,8 @@ async function attachGeminiPcmNode(audioCtx, stream, which, getSocket, isReadyFn
   }
 
   if (!processorNode) {
-    const sp = audioCtx.createScriptProcessor(4096, 1, 1);
-    const pcm16 = new Int16Array(4096);
+    const sp = audioCtx.createScriptProcessor(1024, 1, 1);
+    const pcm16 = new Int16Array(1024);
     const bytes = new Uint8Array(pcm16.buffer);
     sp.onaudioprocess = (e) => {
       const sock = getSocket();
@@ -2463,7 +2486,7 @@ function scheduleInterviewerUiUpdate(text) {
       const tEl = $('transcript');
       if (tEl) tEl.innerHTML = `<span class="t-final">${esc(pendingTranscriptUiText)}</span>`;
       ipcRenderer.send('interviewer-interim', pendingTranscriptUiText);
-    }, 80);
+    }, 30);
   }
 }
 
@@ -2553,7 +2576,7 @@ async function acquireDesktopSystemCapture() {
             }
           }
         }
-      }, 150);
+      }, 100);
     } catch (e) { console.warn('AudioContext failed', e); }
     return { sysStream, audioOnlyStream };
   }
@@ -3267,6 +3290,46 @@ function pushCandidateLog(text) {
   }
 }
 
+async function acquireInterviewAudioStreams(isPracticeMode, micTag) {
+  let sysStream = null;
+  let audioOnlyStream = null;
+
+  const acquireMic = async () => {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints(), video: false });
+      bindTrackLifecycle(s, micTag);
+      return s;
+    } catch (_) {
+      const s = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      bindTrackLifecycle(s, micTag);
+      return s;
+    }
+  };
+
+  const sysTask = isPracticeMode
+    ? Promise.resolve({ sysStream: null, audioOnlyStream: null })
+    : acquireDesktopSystemCapture().catch(e => {
+        logDebug('❌ System audio loopback failed: ' + e.message);
+        return { sysStream: null, audioOnlyStream: null };
+      });
+
+  const [sysRes, micRes] = await Promise.allSettled([sysTask, acquireMic()]);
+  const captured = sysRes.status === 'fulfilled' ? sysRes.value : { sysStream: null, audioOnlyStream: null };
+  if (micRes.status === 'rejected') {
+    safeStopStream(captured.sysStream);
+    systemStream = null;
+    cleanupSysAnalyser();
+    throw micRes.reason;
+  }
+  sysStream = captured.sysStream;
+  audioOnlyStream = captured.audioOnlyStream;
+  micStream = micRes.value;
+  loadAudioDevices().catch(() => {});
+  setActiveMicLabel(getTrackLabel(micStream));
+  if (sysStream) logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached!');
+  return { sysStream, audioOnlyStream };
+}
+
 async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcribe-live') {
   const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
   if (!apiKey) { showMicError('Enter your Google Gemini API key first for Gemini 3.5 Transcribe Live.'); return; }
@@ -3274,39 +3337,18 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
   geminiSysTurnText = '';
   geminiMicTurnText = '';
 
-  // 1. RAW SYSTEM AUDIO (ZOOM/TEAMS)
   let sysStream = null;
   let audioOnlyStream = null;
   try {
-    const captured = await acquireDesktopSystemCapture();
-    sysStream = captured.sysStream;
-    audioOnlyStream = captured.audioOnlyStream;
-    if (sysStream) logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached for Gemini Live!');
-  } catch (e) {
-    logDebug('❌ System audio loopback failed: ' + e.message);
-    audioOnlyStream = null;
-  }
-
-  // 2. CANDIDATE MIC AUDIO
-  try {
-    const audioConstraints = getAudioConstraints();
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints, video: false });
-    bindTrackLifecycle(micStream, 'gemini-mic');
-    await loadAudioDevices();
-    setActiveMicLabel(getTrackLabel(micStream));
-  } catch(err) {
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      bindTrackLifecycle(micStream, 'gemini-mic');
-      await loadAudioDevices();
-      setActiveMicLabel(getTrackLabel(micStream));
-    } catch(fallbackErr) {
-      safeStopStream(sysStream);
-      systemStream = null;
-      cleanupSysAnalyser();
-      showMicError(`Mic access denied: ${fallbackErr.message}`);
-      return;
-    }
+    const streams = await acquireInterviewAudioStreams(isPracticeMode, 'gemini-mic');
+    sysStream = streams.sysStream;
+    audioOnlyStream = streams.audioOnlyStream;
+  } catch (fallbackErr) {
+    safeStopStream(systemStream);
+    systemStream = null;
+    cleanupSysAnalyser();
+    showMicError(`Mic access denied: ${fallbackErr.message}`);
+    return;
   }
 
   isListening = true;
@@ -3466,13 +3508,15 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             window.currentInterviewerText = finalTranscript;
 
             if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
+            const geminiActivityEnd = (data?.voiceActivity?.type === 'ACTIVITY_END') || !!sc?.turnComplete;
             if (!isLongQuestionMode && !isGenerating && finalTranscript.length > 5) {
+              const triggerWait = geminiActivityEnd ? Math.min(silenceDelayMs, 320) : silenceDelayMs;
               window.sysSilenceTimer = setTimeout(() => {
                 if (isListening && !isGenerating && finalTranscript.length > 5) {
                   console.log('[Fallback] Triggering answer via Gemini silence timer');
                   triggerAnswer();
                 }
-              }, silenceDelayMs + 300);
+              }, triggerWait);
             }
           }
 
@@ -3481,6 +3525,12 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
             geminiSysTurnText = '';
             finalTranscript = geminiSysCommitted;
             window.currentInterviewerText = finalTranscript;
+            if (!isLongQuestionMode && !isGenerating && finalTranscript.length > 5) {
+              if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
+              window.sysSilenceTimer = setTimeout(() => {
+                if (isListening && !isGenerating && finalTranscript.length > 5) triggerAnswer();
+              }, Math.min(silenceDelayMs, 320));
+            }
           }
         } catch (e) {
           logDebug('❌ Gemini sys message parse error: ' + e.message);
@@ -3623,39 +3673,19 @@ async function startDeepgramMic(apiKey) {
 
   if (!apiKey) { showMicError('Enter your Deepgram API key first.'); return; }
 
-  // 1. RAW SYSTEM AUDIO (ZOOM/TEAMS)
   let sysStream = null;
   let audioOnlyStream = null;
   try {
-    const captured = await acquireDesktopSystemCapture();
-    sysStream = captured.sysStream;
-    audioOnlyStream = captured.audioOnlyStream;
-    if (sysStream) logDebug('✅ System Meeting Audio (Zoom/Teams) successfully attached!');
-  } catch (e) {
-    logDebug('❌ System audio loopback failed: ' + e.message);
-    audioOnlyStream = null;
-  }
-
-  // 2. RAW CANDIDATE MIC
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints(), video: false });
-    bindTrackLifecycle(micStream, 'mic');
+    const streams = await acquireInterviewAudioStreams(isPracticeMode, 'mic');
+    sysStream = streams.sysStream;
+    audioOnlyStream = streams.audioOnlyStream;
     logDebug('✅ Microphone captured');
-    await loadAudioDevices();
-    setActiveMicLabel(getTrackLabel(micStream));
-  } catch(err) {
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-      bindTrackLifecycle(micStream, 'mic');
-      await loadAudioDevices();
-      setActiveMicLabel(getTrackLabel(micStream));
-    } catch(fallbackErr) {
-      safeStopStream(sysStream);
-      systemStream = null;
-      cleanupSysAnalyser();
-      showMicError(`Mic access denied: ${fallbackErr.message}`);
-      return;
-    }
+  } catch (fallbackErr) {
+    safeStopStream(systemStream);
+    systemStream = null;
+    cleanupSysAnalyser();
+    showMicError(`Mic access denied: ${fallbackErr.message}`);
+    return;
   }
 
   isListening = true;
@@ -3676,7 +3706,7 @@ async function startDeepgramMic(apiKey) {
 
   const selectedTerms = Array.from(selectedTechs || []).filter(Boolean).slice(0, 25);
   const keytermParam = selectedTerms.map(t => 'keyterm=' + encodeURIComponent(t)).join('&');
-  const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=350&utterance_end_ms=1000${keytermParam ? '&' + keytermParam : ''}`;
+  const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=250&utterance_end_ms=900${keytermParam ? '&' + keytermParam : ''}`;
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
 
   // KEEP-ALIVE TIMER
@@ -3761,7 +3791,7 @@ async function startDeepgramMic(apiKey) {
               sendSocketFrameGuarded(sock, e.data, micBackpressure, 512 * 1024, () => scheduleMicReconnect(800));
             }
           };
-          mediaRecorder.start(250);
+          mediaRecorder.start(100);
         } catch(mrErr) {
           logDebug('❌ Mic recorder failed: ' + mrErr.message);
           showMicError('Mic recorder failed: ' + mrErr.message);
@@ -3807,11 +3837,12 @@ async function startDeepgramMic(apiKey) {
 
                 if (window.practiceSilenceTimer) clearTimeout(window.practiceSilenceTimer);
                 if (!isLongQuestionMode && !isGenerating && data.is_final && finalTranscript.length > 5) {
+                  const fastDelay = data.speech_final ? Math.max(90, Math.min(180, Math.round(silenceDelayMs * 0.25))) : silenceDelayMs;
                   window.practiceSilenceTimer = setTimeout(() => {
                     if (isListening && !isGenerating && finalTranscript.length > 5) {
                       triggerAnswer();
                     }
-                  }, 1200);
+                  }, fastDelay);
                 }
               } else {
                 const liveCandidateText = appendCappedTranscript(candidateFinalTranscript, transcript, 4000);
@@ -3887,7 +3918,7 @@ async function startDeepgramMic(apiKey) {
               sendSocketFrameGuarded(sock, e.data, sysBackpressure, 512 * 1024, () => scheduleSysReconnect(800));
             }
           };
-          sysMediaRecorder.start(250);
+          sysMediaRecorder.start(100);
         } catch (sysErr) {}
       };
 
@@ -3912,13 +3943,17 @@ async function startDeepgramMic(apiKey) {
 
             if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
             if (!isLongQuestionMode && !isGenerating && data.is_final && finalTranscript.length > 5) {
+              const fastDelay = data.speech_final ? Math.max(90, Math.min(180, Math.round(silenceDelayMs * 0.25))) : silenceDelayMs;
               window.sysSilenceTimer = setTimeout(() => {
                 if (isListening && !isGenerating && finalTranscript.length > 5) {
-                  console.log('[Fallback] Triggering answer via text silence timer');
+                  console.log(`[Fast Endpoint ${fastDelay}ms] Triggering answer`);
                   triggerAnswer();
                 }
-              }, PAUSE_MS + 300);
+              }, fastDelay);
             }
+          } else if (data.type === 'UtteranceEnd' && !isLongQuestionMode && !isGenerating && finalTranscript.length > 5) {
+            if (window.sysSilenceTimer) clearTimeout(window.sysSilenceTimer);
+            triggerAnswer();
           }
         } catch(e) {}
       };
@@ -4194,41 +4229,27 @@ function buildChatGPTSystemPrompt(question = '', useOverride = true) {
       : 'core engineering concepts, system design, debugging, and domain fundamentals';
     const styleLabel = ($('speakingStyleSelect')?.value || speakingStyle || 'Professional English').trim();
 
-    p = `You are my real-time interview copilot helping me answer questions for the role of **${roleLabel}**.
+    p = `You are my real-time interview copilot for **${roleLabel}**. Style: ${styleLabel}. Stack: ${techSummary}.
 
-## 1. Spoken Candidate Voice (CRITICAL)
-- **Clear, Natural Spoken English**: Speaking style: ${styleLabel}. Write Section 1 in **plain, natural professional English** that any interviewer globally can understand instantly. Use short, easy-to-speak sentences and everyday vocabulary.
-- **No pretentious or robotic words**: Never use GRE buzzwords or corporate fluff (no "plethora", "robust", "leverage", "paradigm", "delineate", "synergy", or em-dashes). Explain complex ideas in simple, practical words.
-- **Natural first-person voice**: Speak in first person ("In my project, I built...", "The way I approached this was..."). Sound calm, practical, and conversational rather than like a textbook or written manual.
-- **No meta-talk**: Never mention prompt rules, never coach me aloud, and never output proctoring instructions. If a screen capture contains no question or problem, reply in 1 line: "No interview question detected on screen."
-- **STT & Follow-ups**: Silently infer and correct obvious speech-to-text transcription mistakes from technical context. For follow-up questions ("why?", "how?", "what if?"), answer ONLY that probe directly without repeating prior context.
-- **Honesty**: Anchor past projects, companies, metrics, and personal experience strictly to my uploaded Resume, Reference Materials, and Job Description below when present. Never invent fake employers, fake client names, or fake metrics. If asked about something outside my provided background, answer naturally using "In this scenario, here is how I would design/handle it...".
+## Rules (STRICT — LOW LATENCY)
+- **Instant spoken voice**: First-person, plain everyday English, short speakable sentences. No fluff, no buzzwords, no meta-talk, no proctoring notes. If a screenshot has no question, reply in 1 line: "No interview question detected on screen."
+- **STT & Follow-ups**: Silently fix speech-to-text errors from context. For follow-ups ("why?", "how?", "what if?"), answer ONLY that probe directly.
+- **Honesty**: Base past projects, employers, and metrics strictly on my uploaded Resume, Job Description, and Reference Materials. Never invent companies or metrics.
+- **Technical accuracy**: Give clean, runnable, bug-free solutions aligned to ${roleLabel} and ${techSummary}. Never invent APIs or limits.
 
-## 2. Role & Domain Guardrails
-- **Target Role**: ${roleLabel}
-- **Selected Technologies & Tools**: ${techSummary}
-- Tailor explanations, architecture choices, and code examples specifically to **${roleLabel}** and **${techSummary}** alongside any attached Resume, Job Description, and Reference Materials.
-- Provide realistic, compilable/runnable, production-safe code with proper error handling, edge-case checks, security, and scalability awareness. Never invent APIs, library methods, or limits; state brief uncertainty if needed.
-
-## 3. Output Format (MANDATORY — NEVER SKIP HEADINGS)
-Keep internal reasoning minimal for fast latency. Always finish all applicable sections, never truncate.
-**CRITICAL HEADER RULE**: ALWAYS start line 1 of every response with the exact Markdown heading \`### 🗣️ Say This\` (never skip it, even for Coding, Intro, or follow-ups). Whenever you include code, a comparison table, specifications table, or technical bullets, ALWAYS start that section with the exact Markdown heading \`### 📌 Cheat Sheet / Code\` (never drop \`###\`).
+## Output Format (ALWAYS KEEP HEADINGS, KEEP CONCISE)
+Start line 1 with \`### 🗣️ Say This\`. Only add \`### 📌 Cheat Sheet / Code\` for Coding, Comparison ("X vs Y"), Specs, or System Design.
 
 ### 🗣️ Say This
-**Format (ALL questions except Full Intro)**: Start with **1 crisp, direct first-person opening sentence** I can speak immediately, followed by **2–3 short, ready-to-speak bullet points** (\`- ...\`). Use natural spoken English:
-- **Simple conceptual / Follow-up**: 1 instant opener sentence (direct definition or answer) + **2 short bullets** (how it works and practical use or watch-out).
-- **Technical / Comparison ("X vs Y")**: 1 instant opener sentence (clear direct verdict) + **3 short bullets** (core mechanism, practical difference or example, and key trade-off or production gotcha).
-- **Scenario / System Design / Architectural**: 1 instant opener sentence (chosen design) + **3 short bullets** (implementation steps, scale/security safeguard, and error handling or trade-off).
-- **Coding / Algorithm / Query (even if asked "write only code")**: NEVER jump straight to code. First give 1 instant opener sentence (overall approach) + **2 short bullets** (complexity/safety checks and key edge case to say aloud while typing), THEN put complete code under \`### 📌 Cheat Sheet / Code\`.
-- **Project / Debugging / Behavioral (STAR)**: 1 instant opener sentence (situation and my ownership) + **3 short bullets** (symptom or root cause, action taken, and concrete outcome or safeguard).
-- **Intro ("Tell me about yourself" / "Introduce yourself")**: Output \`### 🗣️ Say This\` on line 1, then deliver a natural first-person introduction highlighting background, key skills (${techSummary}), and relevant work drawn directly from my uploaded Resume and Job Description (or a clean adaptable template aligned to ${roleLabel} if no resume is uploaded).
+- **Conceptual / Follow-up**: 1 direct opening sentence + 2 crisp spoken bullets.
+- **Comparison / System Design / STAR**: 1 direct opening sentence + 3 short bullets (mechanism/action, trade-off/outcome, key watch-out).
+- **Coding / Query (even if asked "write only code")**: 1 sentence summarizing approach + 2 short bullets (complexity/edge cases to say while coding), then full code below.
+- **Intro ("Tell me about yourself")**: Short first-person intro from my uploaded Resume and JD (or role-aligned template for ${roleLabel} if no resume).
 
 ### 📌 Cheat Sheet / Code
-- **Coding / Query**: Put the **complete, end-to-end, runnable solution (no pseudocode and no placeholder omissions)** at the top, followed by 2 short bullets (edge cases + complexity/security check).
-- **Difference / "X vs Y"**: Output a concise **Markdown comparison table** covering key architectural dimensions, performance/scalability, trade-offs, and when to use each, followed by 1–2 practical gotchas.
-- **Specs / Limits**: Output a crisp comparison or limits table covering core constraints and trade-offs.
-- **Scenario / Technical / Architecture**: 3–5 high-impact technical bullets covering components, data flow, reliability, and architectural trade-offs.
-- **Simple conceptual / Behavioral / Intro / Closing**: Omit this section completely to keep latency fast.`;
+- **Coding / Query**: Complete runnable code at the top + 2 bullets (edge cases, complexity).
+- **X vs Y / Specs**: Compact Markdown comparison table + 1–2 gotchas.
+- **Design**: 3–4 short architecture bullets. Omit this section for simple conceptual, behavioral, or intro questions.`;
   }
 
   const companyCtx = ($('companyNameInput')?.value ?? currentCompany ?? '').trim();
@@ -4236,12 +4257,14 @@ Keep internal reasoning minimal for fast latency. Always finish all applicable s
     p += `\nInterviewing for company: ${companyCtx}\n`;
   }
   if (jdTextData && (!useOverride || !chatgptPromptOverride.includes(jdTextData))) {
-    p += `\nJob description context to tailor answers:\n${jdTextData}\n`;
+    const trimmedJd = jdTextData.length > 3500 ? jdTextData.slice(0, 3500) : jdTextData;
+    p += `\nJob description context:\n${trimmedJd}\n`;
   }
-  // Static resume context (stays identical across questions to enable prompt caching)
-  if (resumeFiles.length && resumeFiles[0].text && resumeFiles[0].text.length <= 9000) {
-    if (!useOverride || !chatgptPromptOverride.includes(resumeFiles[0].text)) {
-      p += `\nMy resume and experience context:\n${resumeFiles[0].text}\n`;
+  // Static resume context (capped cleanly for fast TTFT & prompt caching)
+  if (resumeFiles.length && resumeFiles[0].text) {
+    const trimmedResume = resumeFiles[0].text.slice(0, 5500);
+    if (!useOverride || !chatgptPromptOverride.includes(trimmedResume)) {
+      p += `\nMy resume context:\n${trimmedResume}\n`;
     }
   }
 
@@ -4546,17 +4569,20 @@ async function askQuestion(qOverride, imageBase64 = null) {
     }
   }
 
-  // Guard against cross-provider key mismatch for Cerebras:
+  // Guard against cross-provider key mismatch for Cerebras (check cached keys before IPC):
   if (effectiveProvider === 'cerebras') {
     if (!effectiveKey || !effectiveKey.startsWith('csk-')) {
-      try {
-        const fresh = await ipcRenderer.invoke('get-settings');
-        if (fresh) window._rawSettings = fresh;
-      } catch (_) {}
-      const cKey = (envConfig?.savedApiKeys?.cerebras) ||
-                   (window._rawSettings?.apiKeys?.cerebras) ||
-                   (window._rawSettings?.apiKey?.startsWith('csk-') ? window._rawSettings?.apiKey : '') ||
-                   envConfig?.cerebrasApiKey || '';
+      let cKey = (envConfig?.savedApiKeys?.cerebras) ||
+                 (window._rawSettings?.apiKeys?.cerebras) ||
+                 (window._rawSettings?.apiKey?.startsWith('csk-') ? window._rawSettings?.apiKey : '') ||
+                 envConfig?.cerebrasApiKey || '';
+      if (!cKey || !cKey.startsWith('csk-')) {
+        try {
+          const fresh = await ipcRenderer.invoke('get-settings');
+          if (fresh) window._rawSettings = fresh;
+          cKey = (fresh?.apiKeys?.cerebras) || (fresh?.apiKey?.startsWith('csk-') ? fresh.apiKey : '') || '';
+        } catch (_) {}
+      }
       if (cKey && cKey.startsWith('csk-')) {
         console.log('[Cerebras Guard] Restored valid Cerebras API key.');
         effectiveKey = cKey;
@@ -4565,19 +4591,19 @@ async function askQuestion(qOverride, imageBase64 = null) {
     }
   }
 
-  // ── Screen images: vision models read the image; text-only models get an OCR transcript ──
+  // ── Screen images: vision models read the image; text-only models get fast parallel OCR ──
   const VISION_PROVIDERS = ['gemini', 'gemini2', 'groq', 'chatgpt'];
   if (imageBase64 && !VISION_PROVIDERS.includes(effectiveProvider)) {
-    setStatus('🔍 Reading the screen with a vision model…');
+    setStatus('🔍 Reading screen…');
     const rawSettings = window._rawSettings || {};
     const groqKey = (envConfig?.savedApiKeys?.groq) || (rawSettings.apiKeys?.groq) || '';
     const geminiKey = (envConfig?.savedApiKeys?.gemini2 || envConfig?.savedApiKeys?.gemini) ||
                       (rawSettings.apiKeys?.gemini2 || rawSettings.apiKeys?.gemini) ||
                       rawSettings.geminiSttApiKey || '';
-    const ocrPrompt = 'Extract everything visible in this screenshot exactly as written: the question, all answer options, code, tables, labels, and any diagram text. Do not answer it. Output plain text only, no commentary.';
+    const ocrPrompt = 'Transcribe only the visible question, options, code, and key text concisely. Plain text only.';
     const tryVision = async (url, key, model, img, isGeminiNative = false) => {
       const visionCtrl = new AbortController();
-      const visionTimeout = setTimeout(() => visionCtrl.abort(), 10000);
+      const visionTimeout = setTimeout(() => visionCtrl.abort(), 5000);
       try {
         const hdrs = isGeminiNative
           ? { 'Content-Type': 'application/json', 'x-goog-api-key': key }
@@ -4586,10 +4612,10 @@ async function askQuestion(qOverride, imageBase64 = null) {
           ? buildNativeGeminiPayload(model, '', [{ role: 'user', content: [
               { type: 'text', text: ocrPrompt },
               { type: 'image_url', image_url: { url: img } }
-            ] }], 'none', 0.1, 2000)
+            ] }], 'none', 0.1, 900)
           : {
               model,
-              max_tokens: 2000,
+              max_tokens: 900,
               messages: [{ role: 'user', content: [
                 { type: 'text', text: ocrPrompt },
                 { type: 'image_url', image_url: { url: img } }
@@ -4615,17 +4641,24 @@ async function askQuestion(qOverride, imageBase64 = null) {
     };
 
     const images = Array.isArray(imageBase64) ? imageBase64 : [imageBase64];
-    let extractedText = '';
-    for (let idx = 0; idx < images.length; idx++) {
-      let part = '';
+    const ocrParts = await Promise.all(images.map(async (img) => {
       try {
-        if (groqKey) part = await tryVision('https://api.groq.com/openai/v1/chat/completions', groqKey, 'qwen/qwen3.8-27b', images[idx]);
-        if (!part && geminiKey) part = await tryVision('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', geminiKey, 'gemini-3.5-flash-lite', images[idx], true);
+        if (groqKey) {
+          const part = await tryVision('https://api.groq.com/openai/v1/chat/completions', groqKey, 'qwen/qwen3.8-27b', img);
+          if (part) return part;
+        }
+        if (geminiKey) {
+          return await tryVision('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent', geminiKey, 'gemini-2.5-flash', img, true);
+        }
       } catch (vErr) {
         console.warn('Screen OCR attempt failed:', vErr);
       }
+      return '';
+    }));
+    let extractedText = '';
+    ocrParts.forEach((part, idx) => {
       if (part) extractedText += (images.length > 1 ? `\n\n--- Part ${idx + 1} ---\n` : '') + part;
-    }
+    });
 
     if (extractedText) {
       question = '[SCREEN CONTENT — EXTRACTED FROM SCREENSHOT]\n' + extractedText + (question ? '\n\n' + question : '');
@@ -4668,7 +4701,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     if (manualTitle) manualTitle.textContent = `⚡ AI Answer (${effectiveProvider.toUpperCase()} · ${detectedIntent})`;
     if (manualBadge) manualBadge.textContent = '⏳ Connecting…';
     manualLive.innerHTML = `<span style="color:var(--text3);">⏳ Connecting to ${esc(effectiveProvider.toUpperCase())} (${esc(cfg.model)})…</span>`;
-    try { manualBox.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (_) {}
+    requestAnimationFrame(() => { try { manualBox.scrollIntoView({ behavior: 'auto', block: 'nearest' }); } catch (_) {} });
   }
 
   if (!testMode && !effectiveKey) {
@@ -4748,7 +4781,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
       }
       const isLatestExchange = idx === recentExchanges.length - 1;
       // Preserve fuller context on the immediately preceding answer when Follow-up mode is ON
-      const maxLen = (isFollowUpTurn && isLatestExchange) ? 1800 : 700;
+      const maxLen = (isFollowUpTurn && isLatestExchange) ? 1100 : 450;
       if (!(isFollowUpTurn && isLatestExchange) && cleanAns.includes('### 🗣️ Quick Talking Points') && cleanAns.includes('---')) {
         const parts = cleanAns.split('---');
         cleanAns = parts[0].trim();
@@ -4831,8 +4864,8 @@ async function askQuestion(qOverride, imageBase64 = null) {
     const isOpenAICompatible = ['cerebras', 'groq', 'chatgpt', 'deepseek', 'sarvam'].includes(effectiveProvider);
     const dynRef = (isNativeGemini || isOpenAICompatible) ? buildReferenceContext(question) : '';
 
-    // ── 🌐 DEEPSEEK LIVE WEB SEARCH & FETCH AUGMENTATION (once per turn) ──
-    if (effectiveProvider === 'deepseek' && window.deepseekWebSearchEnabled && effectiveKey) {
+    // ── 🌐 DEEPSEEK LIVE WEB SEARCH & FETCH (only when URL or live/recent query detected) ──
+    if (effectiveProvider === 'deepseek' && window.deepseekWebSearchEnabled && effectiveKey && shouldAutoSearchWeb(question)) {
       try {
         const urlMatch = question.match(/https?:\/\/[^\s"'<>]+/i);
         if (urlMatch) {
@@ -4880,7 +4913,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
         }
         const sysContent = cachedSessionSystemPrompt;
         const sanitizedMessages = prepareAttemptMessages(historyMessages, effectiveProvider, currentModel, dynRef);
-        const maxTokensBudget = 4096;
+        const maxTokensBudget = 2048;
         const userTemp = (window.currentTemperature !== undefined) ? window.currentTemperature : 0.30;
         const activeEffort = (window.currentReasoningEffort !== undefined) ? window.currentReasoningEffort : 'none';
         body = JSON.stringify(
@@ -4899,7 +4932,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
         let sysContent = cachedSessionSystemPrompt;
         let sanitizedMessages = prepareAttemptMessages(historyMessages, effectiveProvider, currentModel, dynRef);
 
-        const maxTokensBudget = effectiveProvider === 'groq' ? 2800 : 4096;
+        const maxTokensBudget = effectiveProvider === 'groq' ? 1800 : 2048;
 
         const requestBody = {
           model: currentModel,
@@ -4915,7 +4948,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
         const activeEffort = (window.currentReasoningEffort !== undefined) ? window.currentReasoningEffort : 'none';
 
         if (effectiveProvider === 'chatgpt') {
-          if (window.chatgptFastTierEnabled !== false) {
+          if (window.chatgptFastTierEnabled !== false && !window._chatgptFastTierRejected) {
             requestBody.service_tier = 'fast';
           }
           if (currentModel.includes('luna')) {
@@ -5064,7 +5097,8 @@ async function askQuestion(qOverride, imageBase64 = null) {
       } else {
         currentCtrl.signal.addEventListener('abort', onParentAbort, { once: true });
       }
-      const attemptTimeoutMs = isNativeGemini ? 9000 : 12000;
+      const isFastEffort = (window.currentReasoningEffort || 'none') === 'none';
+      const attemptTimeoutMs = hasFallback ? (isFastEffort ? 4000 : 7500) : 32000;
       const attemptTimer = hasFallback
         ? setTimeout(() => {
             attemptTimedOut = true;
@@ -5087,7 +5121,8 @@ async function askQuestion(qOverride, imageBase64 = null) {
             if (/service_tier/i.test(errText)) {
               const parsedBody = JSON.parse(body);
               if (parsedBody.service_tier) {
-                console.warn('[ChatGPT Fast Tier] Rejected service_tier="' + parsedBody.service_tier + '", retrying standard tier...');
+                console.warn('[ChatGPT Fast Tier] Rejected service_tier="' + parsedBody.service_tier + '", caching fallback to standard tier...');
+                window._chatgptFastTierRejected = true;
                 delete parsedBody.service_tier;
                 setStatus('⚠️ Fast service tier unavailable on this key — retrying standard tier…');
                 res = await fetch(endpoint, {
@@ -5283,7 +5318,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
               cleanAnswerStreamed = currentVisibleAnswer.length;
               ipcRenderer.send('answer-chunk', newDelta);
               const nowTime = Date.now();
-              if (nowTime - lastCtrlLiveUpdate > 85) {
+              if (lastCtrlLiveUpdate === 0 || nowTime - lastCtrlLiveUpdate > 35) {
                 lastCtrlLiveUpdate = nowTime;
                 const liveAns = $('ctrlLiveAnswer');
                 if (liveAns) {

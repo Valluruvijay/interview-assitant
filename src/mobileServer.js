@@ -16,7 +16,7 @@ const MAX_IMAGE_DATA_URI_CHARS = 5 * 1024 * 1024;
 const RASTER_DATA_URI_RE = /^data:image\/(?:png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
 const MAX_STAGED_SHOTS = 6;
 const MAX_PAIR_ANSWER_CHARS = 48000;
-const CHUNK_BATCH_MS = 45;
+const CHUNK_BATCH_MS = 16;
 const ALLOWED_ACTIONS = new Set([
   'ask', 'ask-staged', 'trigger-answer', 'send-pending', 'discard-pending',
   'capture-screen', 'capture-screen-stage', 'clear-staged-shots',
@@ -548,6 +548,7 @@ function createMobileMirror(options = {}) {
     if (pair.answer.length < MAX_PAIR_ANSWER_CHARS) {
       const remaining = MAX_PAIR_ANSWER_CHARS - pair.answer.length;
       const clipped = chunkStr.length > remaining ? chunkStr.slice(0, remaining) : chunkStr;
+      const isFirstChunk = pair.answer.length === 0;
       pair.answer += clipped;
       if (pendingChunkPairId !== null && pendingChunkPairId !== pair.id) {
         flushChunkBuffer();
@@ -555,7 +556,9 @@ function createMobileMirror(options = {}) {
       pendingChunkPairId = pair.id;
       pendingChunkText += clipped;
       pendingChunkTtft = pair.ttftSec;
-      if (!pendingChunkTimer) {
+      if (isFirstChunk) {
+        flushChunkBuffer();
+      } else if (!pendingChunkTimer) {
         pendingChunkTimer = setTimeout(flushChunkBuffer, CHUNK_BATCH_MS);
       }
     }

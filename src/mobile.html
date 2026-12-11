@@ -979,7 +979,7 @@ function updateInterimBubble(text) {
     interimRenderTimer = setTimeout(() => {
       interimRenderTimer = null;
       if (latestInterimText) renderInterimNow(latestInterimText);
-    }, 80);
+    }, 30);
   }
 }
 
@@ -1205,7 +1205,7 @@ function renderPairAnswer(entry, forceImmediate = false) {
   }
   if (!entry.renderTimer && !entry.renderRaf) {
     const answerLen = typeof entry.data.answer === 'string' ? entry.data.answer.length : 0;
-    const throttleMs = Math.min(180, 65 + Math.floor(answerLen / 2500) * 25);
+    const throttleMs = Math.min(80, 20 + Math.floor(answerLen / 3000) * 15);
     const elapsed = Date.now() - entry.lastRender;
     const wait = elapsed >= throttleMs ? 0 : throttleMs - elapsed;
     entry.renderTimer = setTimeout(() => {
@@ -1366,9 +1366,10 @@ function connectSocket() {
     } else if (msg.type === 'answer-chunk') {
       const entry = pairMap.get(msg.pairId);
       if (entry && typeof msg.chunk === 'string') {
+        const wasEmpty = !entry.data.answer;
         entry.data.answer = (typeof entry.data.answer === 'string' ? entry.data.answer : '') + msg.chunk;
         if (msg.ttftSec != null) entry.data.ttftSec = Number(msg.ttftSec);
-        renderPairAnswer(entry, false);
+        renderPairAnswer(entry, wasEmpty);
       }
     } else if (msg.type === 'answer-done') {
       const entry = pairMap.get(msg.pairId);

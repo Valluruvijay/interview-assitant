@@ -1697,7 +1697,7 @@ ipcRenderer.on('interviewer-interim', (_, text) => {
     interimOverlayTimer = setTimeout(() => {
       interimOverlayTimer = null;
       if (latestInterimOverlayText) renderInterviewerInterimOverlay(latestInterimOverlayText);
-    }, 80);
+    }, 30);
   }
 });
 ipcRenderer.on('show-question', (_, qData) => {
@@ -1925,6 +1925,21 @@ function cancelPendingChunkRender() {
   if (pendingChunkRaf) { cancelAnimationFrame(pendingChunkRaf); pendingChunkRaf = null; }
 }
 
+function renderCurrentAnswerNow() {
+  if (currentAnswerContent && currentAnswerContent.isConnected) {
+    try {
+      currentAnswerContent.innerHTML = renderMarkdown(currentA);
+      if (cursor) cursor.remove();
+      cursor = document.createElement('span');
+      cursor.className = 'cursor';
+      currentAnswerContent.appendChild(cursor);
+    } catch (e) {
+      console.error('Render error:', e);
+    }
+  }
+  lastChunkRenderTime = Date.now();
+}
+
 ipcRenderer.on('answer-chunk', (_, chunk) => {
   if (isReasoningActive) {
     isReasoningActive = false;
@@ -1956,6 +1971,7 @@ ipcRenderer.on('answer-chunk', (_, chunk) => {
       return;
     }
   }
+  const isFirstChunk = currentA.length === 0;
   currentA += typeof chunk === 'string' ? chunk : String(chunk || '');
 
   // Capture TTFT (Time To First Token) at the exact moment first text arrives
@@ -1975,28 +1991,23 @@ ipcRenderer.on('answer-chunk', (_, chunk) => {
     }
   }
 
-  // Adaptive throttle so long streaming answers do not saturate CPU with full-markdown re-parses
+  // Render first token synchronously with zero delay; lightly throttle subsequent markdown reparses
+  if (isFirstChunk) {
+    cancelPendingChunkRender();
+    renderCurrentAnswerNow();
+    return;
+  }
+
   const now = Date.now();
   if (!pendingChunkTimer && !pendingChunkRaf) {
-    const dynamicThrottle = Math.min(240, 65 + Math.floor(currentA.length / 2000) * 35);
+    const dynamicThrottle = Math.min(90, 20 + Math.floor(currentA.length / 3000) * 15);
     const timeSinceLast = now - lastChunkRenderTime;
     const delay = timeSinceLast >= dynamicThrottle ? 0 : (dynamicThrottle - timeSinceLast);
     pendingChunkTimer = setTimeout(() => {
       pendingChunkTimer = null;
       pendingChunkRaf = requestAnimationFrame(() => {
         pendingChunkRaf = null;
-        if (currentAnswerContent && currentAnswerContent.isConnected) {
-          try {
-            currentAnswerContent.innerHTML = renderMarkdown(currentA);
-            if (cursor) cursor.remove();
-            cursor = document.createElement('span');
-            cursor.className = 'cursor';
-            currentAnswerContent.appendChild(cursor);
-          } catch (e) {
-            console.error('Render error:', e);
-          }
-        }
-        lastChunkRenderTime = Date.now();
+        renderCurrentAnswerNow();
       });
     }, delay);
   }
