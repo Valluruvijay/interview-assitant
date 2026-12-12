@@ -37,13 +37,16 @@ async function loadScreenshotDataUriAsync(filePath) {
 }
 
 function computeItemDuration(item, lastTimeMs) {
-  let duration = item.durationSec;
+  if (!item || typeof item !== 'object') return { duration: undefined, nextLastTimeMs: lastTimeMs };
+  const hasExplicit = item.durationSec !== undefined && item.durationSec !== null && item.durationSec !== '';
+  let duration = hasExplicit ? item.durationSec : undefined;
   let nextLastTimeMs = lastTimeMs;
-  if (!duration && item.time && lastTimeMs) {
-    const delta = ((new Date(item.time).getTime() - lastTimeMs) / 1000).toFixed(1);
-    if (delta > 0 && delta < 180) duration = delta;
+  const itemTs = item.time ? new Date(item.time).getTime() : NaN;
+  if (!hasExplicit && Number.isFinite(itemTs) && Number.isFinite(lastTimeMs) && lastTimeMs > 0) {
+    const deltaSec = (itemTs - lastTimeMs) / 1000;
+    if (deltaSec > 0 && deltaSec < 180) duration = deltaSec.toFixed(1);
   }
-  if (item.time) nextLastTimeMs = new Date(item.time).getTime();
+  if (Number.isFinite(itemTs)) nextLastTimeMs = itemTs;
   return { duration, nextLastTimeMs };
 }
 
@@ -127,15 +130,19 @@ function buildSessionReportText(session) {
   content += `Company: ${s.company ? String(s.company).trim() : 'N/A'}\n\n${'='.repeat(60)}\n\n`;
 
   let lastTime = null;
+  let qCounter = 0;
   items.forEach((item, i) => {
+    if (!item || typeof item !== 'object') return;
     if (item.role === 'candidate') {
       content += `Candidate note ${i + 1}: ${item.text || ''}\n\n${'─'.repeat(40)}\n\n`;
       return;
     }
+    qCounter++;
     const res = computeItemDuration(item, lastTime);
     lastTime = res.nextLastTimeMs;
-    const timeStr = res.duration ? ` [⏱️ ${res.duration}s response time]` : '';
-    content += `Q${i + 1}${timeStr}: ${item.question || ''}\n\nA: ${item.answer || ''}\n\n${'─'.repeat(40)}\n\n`;
+    const hasDuration = res.duration !== undefined && res.duration !== null && res.duration !== '';
+    const timeStr = hasDuration ? ` [⏱️ ${res.duration}s response time]` : '';
+    content += `Q${qCounter}${timeStr}: ${item.question || ''}\n\nA: ${item.answer || ''}\n\n${'─'.repeat(40)}\n\n`;
   });
   return content;
 }
@@ -214,7 +221,10 @@ function wrapSessionDocument(session, blocksHtml) {
     border: 1px solid #cbd5e1;
     border-radius: 8px;
     margin-bottom: 14px;
-    overflow: hidden;
+    overflow: visible;
+  }
+  .q-head, .a-label, .shot-card {
+    break-inside: avoid;
     page-break-inside: avoid;
   }
   .card.candidate {
@@ -404,9 +414,12 @@ function formatShotBlock(p, sIdx, totalShots, dataUri, capped) {
     const label = capped ? 'omitted to keep PDF lightweight' : 'unavailable';
     return `<div class="shot-meta">📸 Screenshot Part ${sIdx + 1} ${label} (${escapeHtml(path.basename(p))})</div>`;
   }
+  const safeSrc = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUri)
+    ? dataUri
+    : escapeHtml(dataUri);
   return `<div class="shot-card">
     <div class="shot-caption">📸 Screenshot${totalShots > 1 ? ` · Part ${sIdx + 1}` : ''}</div>
-    <img class="shot-img" src="${escapeHtml(dataUri)}" alt="Captured question screenshot" />
+    <img class="shot-img" src="${safeSrc}" alt="Captured question screenshot" />
   </div>`;
 }
 
@@ -417,11 +430,14 @@ function buildSessionReportHtml(session) {
   let qCounter = 0;
   let embeddedCount = 0;
   const blocks = items.map((item, i) => {
+    if (!item || typeof item !== 'object') return '';
     if (item.role === 'candidate') return buildSessionItemCard(item, i, qCounter, null, '');
     qCounter++;
     const res = computeItemDuration(item, lastTime);
     lastTime = res.nextLastTimeMs;
-    const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
+    const shotPaths = item.screenshot
+      ? String(item.screenshot).split(';').map(p => p.trim()).filter(Boolean)
+      : [];
     const shotBlocks = shotPaths.map((p, sIdx) => {
       if (embeddedCount >= MAX_EMBEDDED_IMAGES) {
         return formatShotBlock(p, sIdx, shotPaths.length, '', true);
@@ -443,7 +459,11 @@ async function buildSessionReportHtmlAsync(session) {
   let embeddedCount = 0;
   const blocks = [];
   for (let i = 0; i < items.length; i++) {
+    if (i > 0 && i % 15 === 0) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
     const item = items[i];
+    if (!item || typeof item !== 'object') continue;
     if (item.role === 'candidate') {
       blocks.push(buildSessionItemCard(item, i, qCounter, null, ''));
       continue;
@@ -451,7 +471,9 @@ async function buildSessionReportHtmlAsync(session) {
     qCounter++;
     const res = computeItemDuration(item, lastTime);
     lastTime = res.nextLastTimeMs;
-    const shotPaths = item.screenshot ? String(item.screenshot).split(';').filter(Boolean) : [];
+    const shotPaths = item.screenshot
+      ? String(item.screenshot).split(';').map(p => p.trim()).filter(Boolean)
+      : [];
     const shotParts = [];
     for (let sIdx = 0; sIdx < shotPaths.length; sIdx++) {
       const p = shotPaths[sIdx];

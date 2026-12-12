@@ -111,7 +111,7 @@
   .idle h2 { font-size: 16px; color: var(--text); margin-bottom: 6px; }
   .idle p { font-size: 13px; }
 
-  .chat-pair { display: flex; flex-direction: column; gap: 8px; }
+  .chat-pair { display: flex; flex-direction: column; gap: 8px; content-visibility: auto; contain-intrinsic-size: 140px; contain: layout style; }
   .bubble {
     border-radius: 10px;
     padding: 10px 12px;
@@ -624,6 +624,13 @@ function sendScrollSync(payloadOverride = null) {
   ws.send(JSON.stringify({ action: 'scroll', ...payload }));
 }
 
+function safeRenderMarkdown(md) {
+  if (typeof renderMarkdown === 'function') return renderMarkdown(md);
+  const escDiv = document.createElement('div');
+  escDiv.textContent = String(md || '');
+  return '<div style="white-space:pre-wrap;">' + escDiv.innerHTML + '</div>';
+}
+
 function scheduleScrollSync() {
   if (Date.now() < suppressScrollSyncUntil) return;
   const now = Date.now();
@@ -634,14 +641,16 @@ function scheduleScrollSync() {
       lastScrollSentAt = Date.now();
       sendScrollSync();
     });
+    return;
   }
-  if (scrollSyncTimer) clearTimeout(scrollSyncTimer);
-  scrollSyncTimer = setTimeout(() => {
-    scrollSyncTimer = null;
-    if (Date.now() < suppressScrollSyncUntil) return;
-    lastScrollSentAt = Date.now();
-    sendScrollSync();
-  }, 90);
+  if (!scrollSyncTimer && !scrollSyncRaf) {
+    scrollSyncTimer = setTimeout(() => {
+      scrollSyncTimer = null;
+      if (Date.now() < suppressScrollSyncUntil) return;
+      lastScrollSentAt = Date.now();
+      sendScrollSync();
+    }, Math.max(16, 75 - (now - lastScrollSentAt)));
+  }
 }
 
 $('chatContainer')?.addEventListener('scroll', scheduleScrollSync, { passive: true });
@@ -733,6 +742,14 @@ document.addEventListener('click', requestWakeLock, { once: true });
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
     requestWakeLock();
+    if (!pageUnloading) {
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        wsReconnectAttempts = 0;
+        connectSocket();
+      } else if (ws.readyState === WebSocket.OPEN) {
+        try { ws.send(JSON.stringify({ type: 'ping' })); } catch (_) {}
+      }
+    }
   } else {
     releaseWakeLock();
   }
@@ -748,7 +765,7 @@ function toggleAutoScroll() {
 function scrollToBottom(smooth = false, fromUser = false) {
   const c = $('chatContainer');
   if (!c) return;
-  if (!fromUser) suppressScrollSyncUntil = Date.now() + (smooth ? 500 : 250);
+  suppressScrollSyncUntil = Date.now() + (smooth ? 450 : 120);
   c.scrollTo({ top: c.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
   if (fromUser) {
     sendScrollSync({ ratio: 1, pairIndex: -1, pairRatio: 0 });
@@ -1164,7 +1181,8 @@ function createOrUpdatePair(pairData, jumpOnCreate = true) {
 
     if (jumpOnCreate && autoJump) {
       suppressScrollSyncUntil = Date.now() + 500;
-      $('chatContainer').scrollTo({ top: Math.max(0, wrapper.offsetTop - 8), behavior: 'smooth' });
+      const c = $('chatContainer');
+      c.scrollTo({ top: Math.max(0, wrapper.offsetTop - c.offsetTop - 8), behavior: 'smooth' });
     }
   } else {
     entry.data = normalizedData;
@@ -1181,7 +1199,7 @@ function renderPairAnswer(entry, forceImmediate = false) {
     entry.renderTimer = null;
     entry.renderRaf = null;
     if (!entry.ansEl || !entry.wrapper?.isConnected) return;
-    entry.ansEl.innerHTML = renderMarkdown(typeof entry.data.answer === 'string' ? entry.data.answer : '');
+    entry.ansEl.innerHTML = safeRenderMarkdown(typeof entry.data.answer === 'string' ? entry.data.answer : '');
     entry.lastRender = Date.now();
     if (entry.data.done && entry.actionsEl) {
       entry.actionsEl.style.display = 'flex';
@@ -1302,12 +1320,15 @@ function closeSocketCleanly() {
   if (wsReconnectTimer) { clearTimeout(wsReconnectTimer); wsReconnectTimer = null; }
   if (scrollSyncTimer) { clearTimeout(scrollSyncTimer); scrollSyncTimer = null; }
   if (scrollSyncRaf) { cancelAnimationFrame(scrollSyncRaf); scrollSyncRaf = null; }
+  if (snapshotBatchRaf) { cancelAnimationFrame(snapshotBatchRaf); snapshotBatchRaf = null; }
   if (ws) {
     try { ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null; ws.close(1000, 'cleanup'); } catch (_) {}
     ws = null;
   }
 }
 
+let snapshotBatchRaf = null;
+let snapshotGen = 0;
 function connectSocket() {
   if (pageUnloading) return;
   closeSocketCleanly();
@@ -1328,6 +1349,8 @@ function connectSocket() {
     if (!msg || typeof msg !== 'object') return;
 
     if (msg.type === 'snapshot') {
+      const mySnapGen = ++snapshotGen;
+      if (snapshotBatchRaf) { cancelAnimationFrame(snapshotBatchRaf); snapshotBatchRaf = null; }
       const s = (msg.state && typeof msg.state === 'object') ? msg.state : {};
       resetChatView();
       applyControlState(s);
@@ -1341,11 +1364,31 @@ function connectSocket() {
         renderStagedShots();
       }
       const pairs = Array.isArray(s.pairs) ? s.pairs : [];
-      pairs.forEach((p, idx, arr) => createOrUpdatePair(p, idx === arr.length - 1));
       if (pairs.length === 0) {
         const idle = $('idleBox');
         if (idle) idle.style.display = 'block';
+        return;
       }
+      if (pairs.length <= 10) {
+        pairs.forEach((p, idx, arr) => createOrUpdatePair(p, idx === arr.length - 1));
+        return;
+      }
+      let offset = 0;
+      const BATCH = 8;
+      const appendBatch = () => {
+        if (mySnapGen !== snapshotGen) return;
+        const end = Math.min(offset + BATCH, pairs.length);
+        for (let idx = offset; idx < end; idx++) {
+          createOrUpdatePair(pairs[idx], idx === pairs.length - 1);
+        }
+        offset = end;
+        if (offset < pairs.length) {
+          snapshotBatchRaf = requestAnimationFrame(appendBatch);
+        } else {
+          snapshotBatchRaf = null;
+        }
+      };
+      appendBatch();
       return;
     }
 
@@ -1426,6 +1469,14 @@ window.addEventListener('pagehide', () => {
   clearTimers();
   releaseWakeLock();
   closeSocketCleanly();
+});
+
+window.addEventListener('pageshow', (ev) => {
+  pageUnloading = false;
+  if (ev.persisted || !ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+    wsReconnectAttempts = 0;
+    connectSocket();
+  }
 });
 
 connectSocket();

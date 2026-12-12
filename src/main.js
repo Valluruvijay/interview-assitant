@@ -11,7 +11,10 @@ function safeSend(win, channel, ...args) {
 }
 
 process.on('uncaughtException', (err) => {
-  console.error('[Main Process Exception Guarded]:', err.message);
+  console.error('[Main Process Exception Guarded]:', err && err.stack ? err.stack : err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[Main Process UnhandledRejection Guarded]:', reason);
 });
 
 // Polyfill web primitives for pdf-parse v2 in Electron runtime
@@ -76,47 +79,81 @@ const sessionsFile = path.join(userDataPath, 'sessions.json');
 
 let settingsCache = null;
 let settingsDirty = false;
+let settingsWriteGen = 0;
 let settingsFlushTimer = null;
 let settingsWriteChain = Promise.resolve();
 
 let sessionsCache = null;
 let sessionsDirty = false;
+let sessionsWriteGen = 0;
 let sessionsFlushTimer = null;
 let sessionsWriteChain = Promise.resolve();
 
+let tmpFileSeq = 0;
+let isAppQuitting = false;
+let isOverlayCollapsed = false;
+
 async function writeFileAtomic(targetPath, content) {
-  const tmpPath = `${targetPath}.${process.pid}.tmp`;
-  await fs.promises.writeFile(tmpPath, content, 'utf8');
-  await fs.promises.rename(tmpPath, targetPath);
+  const tmpPath = `${targetPath}.${process.pid}.${++tmpFileSeq}.tmp`;
+  try {
+    await fs.promises.writeFile(tmpPath, content, 'utf8');
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await fs.promises.rename(tmpPath, targetPath);
+        return;
+      } catch (err) {
+        const retryable = err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES');
+        if (!retryable || attempt === 2) throw err;
+        await new Promise(r => setTimeout(r, 20 * (attempt + 1)));
+      }
+    }
+  } catch (err) {
+    try { await fs.promises.unlink(tmpPath); } catch (_) {}
+    throw err;
+  }
 }
 
 function writeFileAtomicSync(targetPath, content) {
-  const tmpPath = `${targetPath}.${process.pid}.tmp`;
-  fs.writeFileSync(tmpPath, content, 'utf8');
-  fs.renameSync(tmpPath, targetPath);
+  const tmpPath = `${targetPath}.${process.pid}.${++tmpFileSeq}.tmp`;
+  try {
+    fs.writeFileSync(tmpPath, content, 'utf8');
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try { fs.unlinkSync(tmpPath); } catch (_) {}
+    throw err;
+  }
 }
 
 function loadSettings() {
   if (settingsCache === null) {
     try { settingsCache = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) || {}; } catch { settingsCache = {}; }
   }
-  return { ...settingsCache };
+  return {
+    ...settingsCache,
+    apiKeys: settingsCache.apiKeys ? { ...settingsCache.apiKeys } : {}
+  };
 }
 
 function saveSettings(data) {
   if (!data || typeof data !== 'object') return;
-  settingsCache = { ...data };
+  settingsCache = {
+    ...data,
+    apiKeys: data.apiKeys ? { ...data.apiKeys } : {}
+  };
   settingsDirty = true;
+  const gen = ++settingsWriteGen;
   if (settingsFlushTimer) clearTimeout(settingsFlushTimer);
   settingsFlushTimer = setTimeout(() => {
     settingsFlushTimer = null;
-    if (!settingsDirty) return;
-    settingsDirty = false;
+    if (!settingsDirty || isAppQuitting) return;
     const payload = JSON.stringify(settingsCache, null, 2);
     settingsWriteChain = settingsWriteChain
       .then(() => writeFileAtomic(settingsFile, payload))
-      .catch(() => {});
-  }, 200);
+      .then(() => {
+        if (settingsWriteGen === gen) settingsDirty = false;
+      })
+      .catch((err) => console.warn('[Settings] Async save failed:', err.message));
+  }, 220);
 }
 
 function loadSessions() {
@@ -134,16 +171,19 @@ function loadSessions() {
 function saveSessions(data) {
   sessionsCache = Array.isArray(data) ? data.slice(0, MAX_SAVED_SESSIONS) : [];
   sessionsDirty = true;
+  const gen = ++sessionsWriteGen;
   if (sessionsFlushTimer) clearTimeout(sessionsFlushTimer);
   sessionsFlushTimer = setTimeout(() => {
     sessionsFlushTimer = null;
-    if (!sessionsDirty) return;
-    sessionsDirty = false;
+    if (!sessionsDirty || isAppQuitting) return;
     const payload = JSON.stringify(sessionsCache);
     sessionsWriteChain = sessionsWriteChain
       .then(() => writeFileAtomic(sessionsFile, payload))
-      .catch(() => {});
-  }, 250);
+      .then(() => {
+        if (sessionsWriteGen === gen) sessionsDirty = false;
+      })
+      .catch((err) => console.warn('[Sessions] Async save failed:', err.message));
+  }, 900);
 }
 
 function flushDirtyDataSync() {
@@ -208,11 +248,12 @@ function stripXml(value) {
 }
 
 async function extractPdfText(buffer) {
+  let parser = null;
   try {
     const pdfPkg = require('pdf-parse');
     const PDFClass = pdfPkg.PDFParse || (typeof pdfPkg === 'function' ? pdfPkg : null);
     if (PDFClass && typeof PDFClass === 'function' && PDFClass.prototype && PDFClass.prototype.load) {
-      const parser = new PDFClass({ data: buffer });
+      parser = new PDFClass({ data: buffer });
       await parser.load();
       const res = await parser.getText();
       const txt = (res && typeof res.text === 'string') ? res.text : (typeof res === 'string' ? res : '');
@@ -229,69 +270,114 @@ async function extractPdfText(buffer) {
     }
   } catch (err) {
     console.warn('[PDF Extractor] pdf-parse error:', err);
+  } finally {
+    if (parser && typeof parser.destroy === 'function') {
+      try { await parser.destroy(); } catch (_) {}
+    }
   }
 
   return '';
 }
 
-function extractDocxBuffer(buffer) {
+const MAX_DOCX_XML_BYTES = 16 * 1024 * 1024;
+
+function extractZipEntryBuffer(zipBuf, targetEntryName, maxBytes = MAX_DOCX_XML_BYTES) {
   return new Promise((resolve) => {
-    let yauzl;
-    try { yauzl = require('yauzl'); } catch { resolve(''); return; }
-    yauzl.fromBuffer(buffer, { lazyEntries: true }, (openErr, zipfile) => {
-      if (openErr || !zipfile) { resolve(''); return; }
-      let done = false;
-      zipfile.readEntry();
-      zipfile.on('entry', (entry) => {
-        if (entry.fileName !== 'word/document.xml') {
-          zipfile.readEntry();
+    if (!Buffer.isBuffer(zipBuf) || zipBuf.length < 22) { resolve(null); return; }
+    // Locate End of Central Directory (0x06054b50) scanning backward up to 64KB + 22 bytes
+    const minOff = Math.max(0, zipBuf.length - 65557);
+    let eocdOff = -1;
+    for (let i = zipBuf.length - 22; i >= minOff; i--) {
+      if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+        eocdOff = i;
+        break;
+      }
+    }
+    if (eocdOff < 0) { resolve(null); return; }
+    const entryCount = zipBuf.readUInt16LE(eocdOff + 10);
+    const cdOffset = zipBuf.readUInt32LE(eocdOff + 16);
+    if (cdOffset >= zipBuf.length) { resolve(null); return; }
+
+    let pos = cdOffset;
+    for (let n = 0; n < entryCount && pos + 46 <= zipBuf.length; n++) {
+      if (zipBuf.readUInt32LE(pos) !== 0x02014b50) break;
+      const compression = zipBuf.readUInt16LE(pos + 10);
+      const compSize = zipBuf.readUInt32LE(pos + 20);
+      const uncompSize = zipBuf.readUInt32LE(pos + 24);
+      const nameLen = zipBuf.readUInt16LE(pos + 28);
+      const extraLen = zipBuf.readUInt16LE(pos + 30);
+      const commentLen = zipBuf.readUInt16LE(pos + 32);
+      const localHdrOff = zipBuf.readUInt32LE(pos + 42);
+      const nameStart = pos + 46;
+      const nameEnd = nameStart + nameLen;
+      if (nameEnd > zipBuf.length) break;
+      const entryName = zipBuf.toString('utf8', nameStart, nameEnd);
+      pos = nameEnd + extraLen + commentLen;
+      if (entryName !== targetEntryName) continue;
+
+      if (uncompSize > maxBytes || localHdrOff + 30 > zipBuf.length || zipBuf.readUInt32LE(localHdrOff) !== 0x04034b50) {
+        resolve(null);
+        return;
+      }
+      const lhNameLen = zipBuf.readUInt16LE(localHdrOff + 26);
+      const lhExtraLen = zipBuf.readUInt16LE(localHdrOff + 28);
+      const dataStart = localHdrOff + 30 + lhNameLen + lhExtraLen;
+      const dataEnd = dataStart + compSize;
+      if (dataEnd > zipBuf.length) { resolve(null); return; }
+      const compressedSlice = zipBuf.subarray(dataStart, dataEnd);
+      if (compression === 0) {
+        resolve(compressedSlice.length <= maxBytes ? compressedSlice : null);
+        return;
+      }
+      if (compression !== 8) { resolve(null); return; }
+      const zlib = require('zlib');
+      const inflater = zlib.createInflateRaw();
+      const chunks = [];
+      let total = 0;
+      let settled = false;
+      const finish = (val) => {
+        if (settled) return;
+        settled = true;
+        resolve(val);
+      };
+      inflater.on('data', (chunk) => {
+        total += chunk.length;
+        if (total > maxBytes) {
+          inflater.destroy();
+          finish(null);
           return;
         }
-        zipfile.openReadStream(entry, (streamErr, stream) => {
-          if (streamErr || !stream) { resolve(''); return; }
-          const chunks = [];
-          stream.on('data', chunk => chunks.push(chunk));
-          stream.on('end', () => {
-            done = true;
-            resolve(stripXml(Buffer.concat(chunks).toString('utf8')));
-            zipfile.close();
-          });
-        });
+        chunks.push(chunk);
       });
-      zipfile.on('end', () => { if (!done) resolve(''); });
-      zipfile.on('error', () => resolve(''));
-    });
+      inflater.on('end', () => finish(Buffer.concat(chunks, total)));
+      inflater.on('error', () => finish(null));
+      inflater.end(compressedSlice);
+      return;
+    }
+    resolve(null);
   });
 }
 
-function extractDocxText(filePath) {
-  return new Promise((resolve) => {
-    let yauzl;
-    try { yauzl = require('yauzl'); } catch { resolve(''); return; }
-    yauzl.open(filePath, { lazyEntries: true }, (openErr, zipfile) => {
-      if (openErr || !zipfile) { resolve(''); return; }
-      let done = false;
-      zipfile.readEntry();
-      zipfile.on('entry', (entry) => {
-        if (entry.fileName !== 'word/document.xml') {
-          zipfile.readEntry();
-          return;
-        }
-        zipfile.openReadStream(entry, (streamErr, stream) => {
-          if (streamErr || !stream) { resolve(''); return; }
-          const chunks = [];
-          stream.on('data', chunk => chunks.push(chunk));
-          stream.on('end', () => {
-            done = true;
-            resolve(stripXml(Buffer.concat(chunks).toString('utf8')));
-            zipfile.close();
-          });
-        });
-      });
-      zipfile.on('end', () => { if (!done) resolve(''); });
-      zipfile.on('error', () => resolve(''));
-    });
-  });
+async function extractDocxBuffer(buffer) {
+  try {
+    const xmlBuf = await extractZipEntryBuffer(buffer, 'word/document.xml', MAX_DOCX_XML_BYTES);
+    return xmlBuf ? stripXml(xmlBuf.toString('utf8')) : '';
+  } catch (err) {
+    console.warn('[DOCX Extractor] Error:', err.message);
+    return '';
+  }
+}
+
+async function extractDocxText(filePath) {
+  try {
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.isFile() || stat.size > MAX_REF_FILE_BYTES) return '';
+    const buffer = await fs.promises.readFile(filePath);
+    return await extractDocxBuffer(buffer);
+  } catch (err) {
+    console.warn('[DOCX Extractor] File read error:', err.message);
+    return '';
+  }
 }
 
 async function extractReferenceFile(filePath) {
@@ -395,9 +481,30 @@ function restoreOverlayTopMost() {
   } catch (_) {}
 }
 
+function clampOverlayBounds(rawX, rawY, rawW, rawH) {
+  const width = Math.max(300, Number.isFinite(Number(rawW)) ? Math.round(Number(rawW)) : 440);
+  const height = Math.max(180, Number.isFinite(Number(rawH)) ? Math.round(Number(rawH)) : 560);
+  const displays = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay().workArea;
+  const x = Number.isFinite(Number(rawX)) ? Math.round(Number(rawX)) : (primary.x + Math.max(0, primary.width - width - 20));
+  const y = Number.isFinite(Number(rawY)) ? Math.round(Number(rawY)) : (primary.y + 20);
+  const fitsAny = displays.some(d => {
+    const wa = d.workArea;
+    return (x + 60) > wa.x && x < (wa.x + wa.width - 40) && (y + 40) > wa.y && y < (wa.y + wa.height - 40);
+  });
+  if (fitsAny) return { x, y, width, height };
+  return {
+    x: primary.x + Math.max(0, primary.width - width - 20),
+    y: primary.y + 20,
+    width,
+    height
+  };
+}
+
 function showControlWindowSafe(shouldFocus = false) {
   if (controlBlurRestoreTimer) { clearTimeout(controlBlurRestoreTimer); controlBlurRestoreTimer = null; }
   if (!controlWin || controlWin.isDestroyed()) return;
+  if (controlWin.isMinimized()) controlWin.restore();
   applyContentProtection(controlWin);
   // Ensure an always-on-top overlay overlapping controlWin does not swallow clicks on tabs/inputs.
   if (overlayWin && !overlayWin.isDestroyed() && overlayVisible) {
@@ -419,18 +526,27 @@ function showControlWindowSafe(shouldFocus = false) {
   syncControlVisibility(true);
 }
 
+let overlayCrashCount = 0;
+let lastOverlayCrashAt = 0;
+
 function createOverlay() {
-  const { width } = screen.getPrimaryDisplay().workAreaSize;
   const settings = loadSettings();
   if (settings.antiTabSwitchShield !== undefined) {
     antiTabSwitchShield = !!settings.antiTabSwitchShield;
   }
+  const initBounds = clampOverlayBounds(
+    settings.overlayX,
+    settings.overlayY,
+    settings.overlayWidth,
+    settings.overlayHeight
+  );
+  overlayVisible = false;
 
   overlayWin = new BrowserWindow({
-    width: settings.overlayWidth || 440,
-    height: settings.overlayHeight || 560,
-    x: settings.overlayX || (width - 460),
-    y: settings.overlayY || 20,
+    width: initBounds.width,
+    height: initBounds.height,
+    x: initBounds.x,
+    y: initBounds.y,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -454,12 +570,20 @@ function createOverlay() {
   hardenWindowNavigation(overlayWin);
   overlayWin.setTitle('');
   overlayWin.setAlwaysOnTop(true, 'screen-saver', 1);
-  currentOpacity = settings.opacity || 0.92;
+  currentOpacity = Math.max(0.1, Math.min(1.0, Number(settings.opacity) || 0.92));
   overlayWin.setOpacity(currentOpacity);
   overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
 
   overlayWin.webContents.on('render-process-gone', (event, details) => {
     console.error('[OverlayWin Crash Guard] Renderer process gone:', details.reason);
+    const now = Date.now();
+    if (now - lastOverlayCrashAt > 15000) overlayCrashCount = 0;
+    lastOverlayCrashAt = now;
+    overlayCrashCount++;
+    if (overlayCrashCount > 3) {
+      console.error('[OverlayWin Crash Guard] Reload loop stopped after repeated crashes.');
+      return;
+    }
     if (overlayWin && !overlayWin.isDestroyed()) {
       overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
     }
@@ -471,14 +595,15 @@ function createOverlay() {
 
   let boundsSaveTimer = null;
   const persistOverlayBounds = () => {
+    if (isOverlayCollapsed) return;
     if (boundsSaveTimer) clearTimeout(boundsSaveTimer);
     boundsSaveTimer = setTimeout(() => {
       boundsSaveTimer = null;
-      if (!overlayWin || overlayWin.isDestroyed()) return;
+      if (isOverlayCollapsed || !overlayWin || overlayWin.isDestroyed()) return;
       const [x, y] = overlayWin.getPosition();
       const [w, h] = overlayWin.getSize();
       saveSettings({ ...loadSettings(), overlayX: x, overlayY: y, overlayWidth: w, overlayHeight: h });
-    }, 200);
+    }, 250);
   };
   overlayWin.on('moved', persistOverlayBounds);
   overlayWin.on('resized', persistOverlayBounds);
@@ -501,8 +626,9 @@ function createOverlay() {
     if (s.fontSize) safeSend(overlayWin, 'set-fontsize', s.fontSize);
     safeSend(overlayWin, 'auto-send-state', lastAutoSendState);
     safeSend(overlayWin, 'anti-tab-shield-state', antiTabSwitchShield);
-    safeSend(overlayWin, 'overlay-visibility', false);
-    overlayVisible = false;
+    safeSend(overlayWin, 'overlay-visibility', overlayVisible);
+    safeSend(controlWin, 'overlay-visibility', overlayVisible);
+    mobileMirror?.updateState({ overlayVisible });
   });
 
   overlayWin.on('closed', () => {
@@ -583,6 +709,34 @@ function setOverlayVisible(visible) {
   }
 }
 
+function shutdownApp(exitCode = 0) {
+  if (isAppQuitting) return;
+  isAppQuitting = true;
+  flushChunkBufferToOverlay();
+  flushDirtyDataSync();
+  try { globalShortcut.unregisterAll(); } catch (_) {}
+  if (appSuspensionBlockerId !== null && powerSaveBlocker && powerSaveBlocker.isStarted(appSuspensionBlockerId)) {
+    try { powerSaveBlocker.stop(appSuspensionBlockerId); } catch (_) {}
+    appSuspensionBlockerId = null;
+  }
+  const stopMirrorPromise = mobileMirror ? mobileMirror.stop().catch(() => {}) : Promise.resolve();
+  Promise.race([
+    stopMirrorPromise,
+    new Promise(resolve => setTimeout(resolve, 250))
+  ]).finally(() => {
+    if (overlayWin && !overlayWin.isDestroyed()) {
+      try { overlayWin.destroy(); } catch (_) {}
+    }
+    if (controlWin && !controlWin.isDestroyed()) {
+      try { controlWin.destroy(); } catch (_) {}
+    }
+    app.exit(exitCode);
+  });
+}
+
+let controlCrashCount = 0;
+let lastControlCrashAt = 0;
+
 function createControl() {
   controlWin = new BrowserWindow({
     width: 430,
@@ -617,6 +771,18 @@ function createControl() {
 
   controlWin.webContents.on('render-process-gone', (event, details) => {
     console.error('[ControlWin Crash Guard] Renderer process gone:', details.reason);
+    if (appSuspensionBlockerId !== null && powerSaveBlocker && powerSaveBlocker.isStarted(appSuspensionBlockerId)) {
+      try { powerSaveBlocker.stop(appSuspensionBlockerId); } catch (_) {}
+      appSuspensionBlockerId = null;
+    }
+    const now = Date.now();
+    if (now - lastControlCrashAt > 15000) controlCrashCount = 0;
+    lastControlCrashAt = now;
+    controlCrashCount++;
+    if (controlCrashCount > 3) {
+      console.error('[ControlWin Crash Guard] Reload loop stopped after repeated crashes.');
+      return;
+    }
     if (controlWin && !controlWin.isDestroyed()) {
       controlWin.loadFile(path.join(__dirname, 'control.html'));
     }
@@ -679,11 +845,9 @@ function createControl() {
     console.log('[MAIN] controlWin was closed by user or system');
     if (readyShowFallbackTimer) { clearTimeout(readyShowFallbackTimer); readyShowFallbackTimer = null; }
     controlWin = null;
-    flushDirtyDataSync();
-    if (overlayWin && !overlayWin.isDestroyed()) {
-      try { overlayWin.destroy(); } catch (_) {}
+    if (!isAppQuitting) {
+      shutdownApp(0);
     }
-    app.exit(0);
   });
 }
 
@@ -697,8 +861,8 @@ if (!isPrimaryInstance) {
   app.exit(0);
 } else {
   app.on('second-instance', () => {
+    if (!app.isReady()) return;
     if (controlWin && !controlWin.isDestroyed()) {
-      if (controlWin.isMinimized()) controlWin.restore();
       showControlWindowSafe(true);
     } else {
       createControl();
@@ -746,8 +910,10 @@ if (!isPrimaryInstance) {
         } else if (msg.action === 'toggle-overlay') {
           setOverlayVisible(!overlayVisible);
         } else if (msg.action === 'clear') {
+          flushChunkBufferToOverlay();
           safeSend(overlayWin, 'answer-clear');
           safeSend(controlWin, 'abort-generation');
+          safeSend(controlWin, 'discard-pending-question');
           mobileMirror?.onAnswerClear();
           desktopStagedFallback = [];
           safeSend(overlayWin, 'staged-screenshots-sync', []);
@@ -800,7 +966,7 @@ function toggleOverlayVisibility() {
 
 function toggleControlPanel() {
   if (controlWin && !controlWin.isDestroyed()) {
-    if (controlWin.isVisible()) {
+    if (controlWin.isVisible() && !controlWin.isMinimized()) {
       // Hide Control Panel & REVERT focus to Overlay Window
       hideControlWindow();
       if (overlayWin && !overlayWin.isDestroyed()) {
@@ -971,16 +1137,17 @@ function registerShortcuts() {
   });
 
   safeRegisterShortcut('CommandOrControl+Shift+Left', () => {
-    if (!overlayWin) return;
-    const [x, y] = overlayWin.getPosition();
-    overlayWin.setPosition(Math.max(0, x - 20), y);
+    if (!overlayWin || overlayWin.isDestroyed()) return;
+    const bounds = overlayWin.getBounds();
+    const wa = screen.getDisplayMatching(bounds).workArea;
+    overlayWin.setPosition(Math.max(wa.x, bounds.x - 20), bounds.y);
   });
 
   safeRegisterShortcut('CommandOrControl+Shift+Right', () => {
-    if (!overlayWin) return;
-    const { width } = screen.getPrimaryDisplay().workAreaSize;
-    const [x, y] = overlayWin.getPosition();
-    overlayWin.setPosition(Math.min(width - 100, x + 20), y);
+    if (!overlayWin || overlayWin.isDestroyed()) return;
+    const bounds = overlayWin.getBounds();
+    const wa = screen.getDisplayMatching(bounds).workArea;
+    overlayWin.setPosition(Math.min(wa.x + wa.width - Math.min(bounds.width, 120), bounds.x + 20), bounds.y);
   });
 }
 
@@ -1023,7 +1190,23 @@ app.on('will-quit', () => {
 });
 app.on('window-all-closed', () => app.quit());
 
+let pendingOverlayChunkBuf = '';
+let pendingOverlayChunkTimer = null;
+
+function flushChunkBufferToOverlay() {
+  if (pendingOverlayChunkTimer) {
+    clearTimeout(pendingOverlayChunkTimer);
+    pendingOverlayChunkTimer = null;
+  }
+  if (pendingOverlayChunkBuf) {
+    const out = pendingOverlayChunkBuf;
+    pendingOverlayChunkBuf = '';
+    safeSend(overlayWin, 'answer-chunk', out);
+  }
+}
+
 ipcMain.on('question-asked', (_, q) => {
+  flushChunkBufferToOverlay();
   safeSend(overlayWin, 'show-question', q);
   mobileMirror?.onQuestionAsked(q);
 });
@@ -1034,14 +1217,22 @@ ipcMain.on('interviewer-interim', (_, text) => {
   mobileMirror?.onInterviewerInterim(text);
 });
 ipcMain.on('answer-chunk', (_, chunk) => {
-  safeSend(overlayWin, 'answer-chunk', chunk);
-  mobileMirror?.onAnswerChunk(chunk);
+  const s = typeof chunk === 'string' ? chunk : String(chunk || '');
+  if (s) {
+    pendingOverlayChunkBuf += s;
+    if (!pendingOverlayChunkTimer) {
+      pendingOverlayChunkTimer = setTimeout(flushChunkBufferToOverlay, 16);
+    }
+    mobileMirror?.onAnswerChunk(s);
+  }
 });
 ipcMain.on('answer-done', () => {
+  flushChunkBufferToOverlay();
   safeSend(overlayWin, 'answer-done');
   mobileMirror?.onAnswerDone();
 });
 ipcMain.on('answer-clear', () => {
+  flushChunkBufferToOverlay();
   desktopStagedFallback = [];
   safeSend(overlayWin, 'answer-clear');
   safeSend(overlayWin, 'staged-screenshots-sync', []);
@@ -1052,12 +1243,13 @@ ipcMain.on('answer-clear', () => {
 ipcMain.on('abort-generation', () => safeSend(controlWin, 'abort-generation'));
 
 ipcMain.on('set-opacity', (_, val) => {
-  if (!overlayWin) return;
-  currentOpacity = val;
-  if (overlayVisible) overlayWin.setOpacity(val);
-  saveSettings({ ...loadSettings(), opacity: val });
-  safeSend(overlayWin, 'opacity-updated', val);
-  safeSend(controlWin, 'opacity-updated', val);
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const clamped = Math.max(0.1, Math.min(1.0, Number.isFinite(Number(val)) ? Number(val) : 0.92));
+  currentOpacity = clamped;
+  if (overlayVisible) overlayWin.setOpacity(clamped);
+  saveSettings({ ...loadSettings(), opacity: clamped });
+  safeSend(overlayWin, 'opacity-updated', clamped);
+  safeSend(controlWin, 'opacity-updated', clamped);
 });
 
 ipcMain.on('toggle-overlay', () => {
@@ -1077,14 +1269,18 @@ ipcMain.on('hide-control-window', () => {
 });
 let preCollapseBounds = null;
 ipcMain.on('toggle-collapse-overlay', () => {
-  if (!overlayWin) return;
+  if (!overlayWin || overlayWin.isDestroyed()) return;
   if (!preCollapseBounds) {
     preCollapseBounds = overlayWin.getBounds();
-    overlayWin.setBounds({ width: preCollapseBounds.width, height: 45 });
+    isOverlayCollapsed = true;
+    overlayWin.setBounds({ x: preCollapseBounds.x, y: preCollapseBounds.y, width: preCollapseBounds.width, height: 45 });
     safeSend(overlayWin, 'overlay-collapsed', true);
   } else {
-    overlayWin.setBounds(preCollapseBounds);
+    const [curX, curY] = overlayWin.getPosition();
+    const restore = { ...preCollapseBounds, x: curX, y: curY };
     preCollapseBounds = null;
+    isOverlayCollapsed = false;
+    overlayWin.setBounds(restore);
     safeSend(overlayWin, 'overlay-collapsed', false);
   }
 });
@@ -1185,23 +1381,50 @@ ipcMain.on('ask-followup', (_, q) => {
     safeSend(controlWin, 'ask-followup', q);
   });
   
-async function captureDesktopScreen() {
-  const { desktopCapturer } = require('electron');
-  // Fast 1024x576 HD capture: sharp code/text with ~45% fewer vision tokens and faster encoding
-  const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1024, height: 576 } });
-  if (!sources || sources.length === 0) return null;
-  const jpegBuffer = sources[0].thumbnail.toJPEG(70);
-  const base64 = 'data:image/jpeg;base64,' + jpegBuffer.toString('base64');
+const MAX_RETAINED_SCREENSHOTS = 120;
+let inFlightScreenCapture = null;
 
-  const screenshotsDir = path.join(userDataPath, 'screenshots');
-  const filename = `screenshot_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
-  const filePath = path.join(screenshotsDir, filename);
-  // Persist screenshot asynchronously without blocking AI / overlay dispatch
-  fs.promises.mkdir(screenshotsDir, { recursive: true })
-    .then(() => fs.promises.writeFile(filePath, jpegBuffer))
-    .catch(err => console.warn('[Screen Capture] Async disk save failed:', err.message));
-  console.log('[Screen Capture] Ready:', filename, 'Size:', Math.round(base64.length / 1024), 'KB');
-  return { base64, filePath, filename };
+async function pruneOldScreenshots(screenshotsDir) {
+  try {
+    const entries = await fs.promises.readdir(screenshotsDir);
+    if (entries.length <= MAX_RETAINED_SCREENSHOTS) return;
+    const jpgs = entries.filter(f => /^screenshot_.*\.(?:jpe?g|png|webp)$/i.test(f)).sort();
+    const removeCount = jpgs.length - MAX_RETAINED_SCREENSHOTS;
+    for (let i = 0; i < removeCount; i++) {
+      await fs.promises.unlink(path.join(screenshotsDir, jpgs[i])).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+async function captureDesktopScreen() {
+  if (inFlightScreenCapture) return inFlightScreenCapture;
+  inFlightScreenCapture = (async () => {
+    const { desktopCapturer } = require('electron');
+    // Fast 1024x576 HD capture: sharp code/text with ~45% fewer vision tokens and faster encoding
+    const sources = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 1024, height: 576 } });
+    if (!sources || sources.length === 0) return null;
+    const thumb = sources[0].thumbnail;
+    if (!thumb || thumb.isEmpty()) {
+      throw new Error('Captured screen frame is empty (screen may be locked or protected).');
+    }
+    const jpegBuffer = thumb.toJPEG(70);
+    if (!jpegBuffer || jpegBuffer.length === 0) {
+      throw new Error('Failed to encode captured screen frame.');
+    }
+    const base64 = 'data:image/jpeg;base64,' + jpegBuffer.toString('base64');
+
+    const screenshotsDir = path.join(userDataPath, 'screenshots');
+    const filename = `screenshot_${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+    const filePath = path.join(screenshotsDir, filename);
+    await fs.promises.mkdir(screenshotsDir, { recursive: true });
+    await fs.promises.writeFile(filePath, jpegBuffer);
+    pruneOldScreenshots(screenshotsDir).catch(() => {});
+    console.log('[Screen Capture] Ready:', filename, 'Size:', Math.round(base64.length / 1024), 'KB');
+    return { base64, filePath, filename };
+  })().finally(() => {
+    inFlightScreenCapture = null;
+  });
+  return inFlightScreenCapture;
 }
 
 let desktopStagedFallback = [];
@@ -1287,7 +1510,6 @@ ipcMain.on('capture-screen', async () => {
     await stageDesktopScreenCapture();
   } catch (err) {
     console.error('Failed to capture screen:', err);
-    safeSend(overlayWin, 'answer-done');
     safeSend(controlWin, 'status', '❌ Screen capture failed: ' + err.message);
   }
 });
@@ -1497,7 +1719,7 @@ ipcMain.handle('export-session-pdf', async (_, session) => {
 
   let pdfWin = null;
   let exportTimer = null;
-  const tmpHtmlPath = path.join(os.tmpdir(), `interviewai-session-${Date.now()}.html`);
+  const tmpHtmlPath = path.join(os.tmpdir(), `interviewai-session-${process.pid}-${Date.now()}-${++tmpFileSeq}.html`);
   try {
     const htmlContent = await buildSessionReportHtmlAsync(session);
     await fs.promises.writeFile(tmpHtmlPath, htmlContent, 'utf8');
@@ -1513,6 +1735,15 @@ ipcMain.handle('export-session-pdf', async (_, session) => {
     });
     hardenWindowNavigation(pdfWin);
 
+    let crashReject = null;
+    const crashPromise = new Promise((_, reject) => { crashReject = reject; });
+    pdfWin.webContents.once('render-process-gone', (_, details) => {
+      crashReject(new Error(`PDF renderer exited (${details?.reason || 'unknown'})`));
+    });
+    pdfWin.webContents.once('did-fail-load', (_, code, desc) => {
+      crashReject(new Error(`PDF document failed to load (${code}: ${desc})`));
+    });
+
     const exportPromise = (async () => {
       await pdfWin.loadFile(tmpHtmlPath);
       await pdfWin.webContents.executeJavaScript(
@@ -1525,10 +1756,10 @@ ipcMain.handle('export-session-pdf', async (_, session) => {
     })();
 
     const timeoutPromise = new Promise((_, reject) => {
-      exportTimer = setTimeout(() => reject(new Error('PDF rendering timed out after 25s')), 25000);
+      exportTimer = setTimeout(() => reject(new Error('PDF rendering timed out after 30s')), 30000);
     });
 
-    const pdfBuffer = await Promise.race([exportPromise, timeoutPromise]);
+    const pdfBuffer = await Promise.race([exportPromise, crashPromise, timeoutPromise]);
     clearTimeout(exportTimer);
     exportTimer = null;
 
@@ -1554,19 +1785,7 @@ ipcMain.on('minimize-control', () => {
 });
 ipcMain.on('close-app', () => {
   console.log('[MAIN] close-app IPC was invoked');
-  flushDirtyDataSync();
-  if (appSuspensionBlockerId !== null && powerSaveBlocker && powerSaveBlocker.isStarted(appSuspensionBlockerId)) {
-    try { powerSaveBlocker.stop(appSuspensionBlockerId); } catch (_) {}
-    appSuspensionBlockerId = null;
-  }
-  mobileMirror?.stop().catch(() => {});
-  if (overlayWin && !overlayWin.isDestroyed()) {
-    try { overlayWin.destroy(); } catch (_) {}
-  }
-  if (controlWin && !controlWin.isDestroyed()) {
-    try { controlWin.destroy(); } catch (_) {}
-  }
-  app.exit(0);
+  shutdownApp(0);
 });
 ipcMain.on('reasoning-status', (_, data) => {
   safeSend(overlayWin, 'reasoning-status', data);

@@ -210,9 +210,10 @@
     closeList();
     closeCard();
 
-    codeBlocks.forEach((block, i) => {
-      html = html.replace(cbPrefix + i + cbSuffix, () => block);
-    });
+    if (codeBlocks.length > 0) {
+      const escapedPrefix = cbPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      html = html.replace(new RegExp(escapedPrefix + '(\\d+)' + cbSuffix, 'g'), (_, idx) => codeBlocks[Number(idx)] || '');
+    }
 
     return html;
   }

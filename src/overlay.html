@@ -154,11 +154,9 @@ kbd { font-size:10px; background:rgba(255,255,255,0.07); border:1px solid rgba(2
   display:flex;
   flex-direction:column;
   gap:8px;
-  animation: fadeIn 0.15s ease-out;
-}
-@keyframes fadeIn {
-  from { opacity:0; }
-  to { opacity:1; }
+  content-visibility: auto;
+  contain-intrinsic-size: 160px;
+  contain: layout style;
 }
 
 .bubble {
@@ -205,7 +203,7 @@ kbd { font-size:10px; background:rgba(255,255,255,0.07); border:1px solid rgba(2
   gap: 3px;
   line-height: 1.35;
   user-select: none;
-  transition: all 0.2s ease;
+  transition: background-color 0.12s, border-color 0.12s, color 0.12s;
 }
 .q-timer-badge.ready, .a-timer-badge.ready {
   background: rgba(34, 197, 94, 0.18);
@@ -338,7 +336,7 @@ pre code { background:transparent; padding:0; color:#d4d4d4; }
   padding: 1px 7px;
   cursor: pointer;
   font-family: 'Segoe UI', sans-serif;
-  transition: all 0.15s;
+  transition: background-color 0.12s, color 0.12s;
 }
 .code-copy-btn:hover { background: rgba(29,158,117,0.25); color: #fff; }
 .code-copy-btn.saved { background: rgba(34,197,94,0.25); border-color: #22c55e; color: #4ade80; }
@@ -458,7 +456,7 @@ strong { font-weight:600; color:var(--accent); }
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
-  transition: all 0.15s;
+  transition: background-color 0.12s, color 0.12s;
   font-family: inherit;
 }
 .followup-item .ask-pill:hover {
@@ -474,7 +472,6 @@ strong { font-weight:600; color:var(--accent); }
   border-radius: 6px;
   border: 1px solid rgba(255, 255, 255, 0.12);
   background: rgba(0, 0, 0, 0.28);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
   scrollbar-width: thin;
 }
 .md-table-wrap::-webkit-scrollbar {
@@ -552,7 +549,6 @@ strong { font-weight:600; color:var(--accent); }
   font-size: 11px;
   font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.5);
   transition: background-color 0.12s, border-color 0.12s, color 0.12s;
   display: flex;
   align-items: center;
@@ -565,8 +561,6 @@ strong { font-weight:600; color:var(--accent); }
   background: #38bdf8;
   color: #0f172a;
   border-color: #38bdf8;
-  box-shadow: 0 0 12px rgba(56, 189, 248, 0.7);
-  transform: translateY(-1px);
 }
 .scroll-nav-btn:active {
   transform: translateY(1px);
@@ -622,14 +616,13 @@ strong { font-weight:600; color:var(--accent); }
   flex:1; display:flex; align-items:center; justify-content:center; gap:6px;
   padding:7px 10px; border-radius:6px; cursor:pointer;
   font-size:11.5px; font-weight:700; letter-spacing:0.3px;
-  font-family:'Segoe UI',sans-serif; transition:all 0.15s;
+  font-family:'Segoe UI',sans-serif; transition:background-color 0.12s, border-color 0.12s;
 }
 .pending-answer {
   background:linear-gradient(180deg,#1D9E75,#0F6E56);
   color:#fff; border:1px solid #22c55e;
-  box-shadow:0 2px 10px rgba(29,158,117,0.4);
 }
-.pending-answer:hover { filter:brightness(1.12); box-shadow:0 2px 14px rgba(29,158,117,0.6); }
+.pending-answer:hover { filter:brightness(1.12); }
 .pending-reject {
   background:rgba(255,255,255,0.06); color:#f09595;
   border:1px solid rgba(240,100,100,0.45);
@@ -1150,23 +1143,32 @@ function changeOverlayOpacity(val) {
 
 let explicitThemeSet = false;
 let explicitFontSizeSet = false;
+let pendingCommitted = '';
+let autoSendOff = false;
 
-// Sync initial opacity, theme & active model from settings
+// Sync initial opacity, theme, auto-send & active model from settings (single IPC call)
 ipcRenderer.invoke('get-settings').then(settings => {
-  if (settings && settings.theme && !explicitThemeSet) {
+  if (!settings) return;
+  if (settings.theme && !explicitThemeSet) {
     applyOverlayTheme(settings.theme);
   }
-  if (settings && settings.fontSize && !explicitFontSizeSet) {
+  if (settings.fontSize && !explicitFontSizeSet) {
     document.documentElement.style.setProperty('--fs', settings.fontSize + 'px');
   }
-  if (settings && settings.opacity !== undefined) {
+  if (settings.opacity !== undefined) {
     const pct = Math.round(settings.opacity * 100);
     const slider = $('overlayOpacitySlider');
     const valLabel = $('overlayOpacityVal');
     if (slider) slider.value = pct;
     if (valLabel) valLabel.textContent = pct + '%';
   }
-  if (settings && settings.provider) {
+  if (settings.autoSend !== undefined) {
+    autoSendOff = settings.autoSend === false;
+    if (typeof updateAutoSendOverlayButton === 'function') {
+      updateAutoSendOverlayButton(!autoSendOff);
+    }
+  }
+  if (settings.provider) {
     const prov = settings.provider;
     const model = settings[prov + 'Model'] || '';
     const targetVal = `${prov}:${model}`;
@@ -1275,16 +1277,34 @@ function renderStagedScreenPanel(shots) {
     partBtn.textContent = `📸+ Part ${stagedOverlayShots.length + 1}`;
   }
   if (thumbs) {
-    thumbs.innerHTML = '';
-    stagedOverlayShots.forEach((shot, idx) => {
+    const validUris = [];
+    for (let sIdx = 0; sIdx < stagedOverlayShots.length; sIdx++) {
+      const shot = stagedOverlayShots[sIdx];
       const uri = shot && (shot.dataUri || shot.base64);
-      if (typeof uri !== 'string' || !RASTER_DATA_URI_RE.test(uri)) return;
+      if (typeof uri === 'string' && RASTER_DATA_URI_RE.test(uri)) validUris.push(uri);
+    }
+    const existingImgs = thumbs.children;
+    let canAppendOnly = existingImgs.length <= validUris.length;
+    if (canAppendOnly) {
+      for (let i = 0; i < existingImgs.length; i++) {
+        if (existingImgs[i].dataset.shotUri !== validUris[i]) {
+          canAppendOnly = false;
+          break;
+        }
+      }
+    }
+    if (!canAppendOnly) {
+      thumbs.innerHTML = '';
+    }
+    const startAt = canAppendOnly ? existingImgs.length : 0;
+    for (let idx = startAt; idx < validUris.length; idx++) {
       const img = document.createElement('img');
       img.className = 'staged-thumb';
-      img.src = uri;
+      img.dataset.shotUri = validUris[idx];
+      img.src = validUris[idx];
       img.alt = 'Captured part ' + (idx + 1);
       thumbs.appendChild(img);
-    });
+    }
   }
   renderStagedSpeechPreview();
 }
@@ -1343,17 +1363,19 @@ ipcRenderer.on('trigger-staged-submit', () => {
 function pruneOverlayDom() {
   const c = $('chatContainer');
   if (!c) return;
-  const pairs = c.querySelectorAll('.chat-pair');
-  const overflow = pairs.length - MAX_OVERLAY_PAIRS;
-  for (let i = 0; i < overflow; i++) {
-    if (pairs[i] && pairs[i] !== currentInterviewerPair) {
-      pairs[i].remove();
+  const pairs = c.getElementsByClassName('chat-pair');
+  const totalBefore = pairs.length;
+  const overflow = totalBefore - MAX_OVERLAY_PAIRS;
+  for (let i = overflow - 1; i >= 0; i--) {
+    const el = pairs[i];
+    if (el && el !== currentInterviewerPair) {
+      el.remove();
     }
   }
-  const remaining = c.querySelectorAll('.chat-pair');
-  const shotCutoff = remaining.length - MAX_OVERLAY_SHOT_PAIRS;
+  const shotCutoff = pairs.length - MAX_OVERLAY_SHOT_PAIRS;
   for (let i = 0; i < shotCutoff; i++) {
-    remaining[i]?.querySelector('.shot-gallery-wrap')?.remove();
+    const shotEl = pairs[i]?.querySelector('.shot-gallery-wrap');
+    if (shotEl) shotEl.remove();
   }
 }
 
@@ -1473,9 +1495,6 @@ ipcRenderer.on('system-power-resume', () => {
   if (stEl) stEl.textContent = 'Resumed · Listening…';
 });
 
-let pendingCommitted = '';
-let autoSendOff = false;
-
 function updateAutoSendOverlayButton(enabled) {
   const btn = $('overlayAutoSendBtn');
   if (btn) {
@@ -1488,13 +1507,6 @@ function updateAutoSendOverlayButton(enabled) {
 function toggleAutoSendOverlay() {
   ipcRenderer.send('toggle-autosend-from-overlay');
 }
-
-ipcRenderer.invoke('get-settings').then(s => {
-  if (s && s.autoSend !== undefined) {
-    autoSendOff = s.autoSend === false;
-    updateAutoSendOverlayButton(!autoSendOff);
-  }
-}).catch(() => {});
 
 function renderPendingPanel(state, text) {
   const bar = $('pendingBar');
@@ -1649,6 +1661,7 @@ ipcRenderer.on('mobile-scroll-sync', (_, data) => {
 
 let currentCandidatePair = null;
 let currentInterviewerPair = null;
+let currentInterviewerContentEl = null;
 let interimOverlayTimer = null;
 let latestInterimOverlayText = '';
 
@@ -1659,6 +1672,14 @@ let latestInterimOverlayText = '';
 
 // 🎙️ Interviewer Speech (Meeting / Zoom / Teams)
 function renderInterviewerInterimOverlay(text) {
+  if (autoSendOff && text && text.trim().length > 2) {
+    const live = text.trim();
+    if (!(pendingCommitted && pendingCommitted.includes(live))) {
+      renderPendingPanel('live', [pendingCommitted, live].filter(Boolean).join('\n'));
+    }
+  }
+  if (stagedOverlayShots.length > 0) renderStagedSpeechPreview();
+
   const idleEl = $('idle');
   if (idleEl) hide(idleEl);
   if (currentCandidatePair) currentCandidatePair = null;
@@ -1673,23 +1694,16 @@ function renderInterviewerInterimOverlay(text) {
     iBubble.style.background = 'rgba(245, 158, 11, 0.08)';
     iBubble.innerHTML = '<div class="bubble-label interviewer-label">🎙️ Interviewer (Listening...)</div><div class="bubble-content interviewer-content"></div>';
 
+    currentInterviewerContentEl = iBubble.querySelector('.interviewer-content');
     currentInterviewerPair.appendChild(iBubble);
     $('chatContainer').appendChild(currentInterviewerPair);
   }
 
-  const contentEl = currentInterviewerPair.querySelector('.interviewer-content');
-  if (contentEl) contentEl.textContent = text;
+  if (currentInterviewerContentEl) currentInterviewerContentEl.textContent = text;
 }
 
 ipcRenderer.on('interviewer-interim', (_, text) => {
-  if (autoSendOff && text && text.trim().length > 2) {
-    const live = text.trim();
-    if (!(pendingCommitted && pendingCommitted.includes(live))) {
-      renderPendingPanel('live', [pendingCommitted, live].filter(Boolean).join('\n'));
-    }
-  }
   latestInterimOverlayText = typeof text === 'string' ? text : String(text || '');
-  if (stagedOverlayShots.length > 0) renderStagedSpeechPreview();
   if (!interimOverlayTimer) {
     renderInterviewerInterimOverlay(latestInterimOverlayText);
     interimOverlayTimer = setTimeout(() => {
@@ -1704,6 +1718,7 @@ ipcRenderer.on('show-question', (_, qData) => {
   latestInterimOverlayText = '';
   if (currentCandidatePair) { currentCandidatePair = null; }
   if (currentInterviewerPair) { currentInterviewerPair.remove(); currentInterviewerPair = null; }
+  currentInterviewerContentEl = null;
   
   if (currentTimerInterval) {
     clearInterval(currentTimerInterval);
@@ -1822,9 +1837,16 @@ ipcRenderer.on('show-question', (_, qData) => {
   activeATimerBadge = aTimerBadge;
 
   // Live timer tick every 150ms using textContent (no HTML parsing overhead)
+  let timerReadyMarked = false;
   currentTimerInterval = setInterval(() => {
     if (!currentQuestionStartTime) return;
-    const elapsed = ((Date.now() - currentQuestionStartTime) / 1000).toFixed(1);
+    const elapsedMs = Date.now() - currentQuestionStartTime;
+    if (elapsedMs > 120000) {
+      clearInterval(currentTimerInterval);
+      currentTimerInterval = null;
+      return;
+    }
+    const elapsed = (elapsedMs / 1000).toFixed(1);
 
     const stEl = $('st');
     if (stEl) {
@@ -1841,12 +1863,13 @@ ipcRenderer.on('show-question', (_, qData) => {
 
     if (activeQTimerBadge) {
       activeQTimerBadge.textContent = badgeText;
-      if (currentTTFT) activeQTimerBadge.classList.add('ready');
+      if (currentTTFT && !timerReadyMarked) activeQTimerBadge.classList.add('ready');
     }
     if (activeATimerBadge) {
       activeATimerBadge.textContent = badgeText;
-      if (currentTTFT) activeATimerBadge.classList.add('ready');
+      if (currentTTFT && !timerReadyMarked) activeATimerBadge.classList.add('ready');
     }
+    if (currentTTFT && !timerReadyMarked) timerReadyMarked = true;
   }, 150);
 
   aLabel.title = 'Click to jump to this question & talking points';
@@ -1927,9 +1950,10 @@ function renderCurrentAnswerNow() {
   if (currentAnswerContent && currentAnswerContent.isConnected) {
     try {
       currentAnswerContent.innerHTML = renderMarkdown(currentA);
-      if (cursor) cursor.remove();
-      cursor = document.createElement('span');
-      cursor.className = 'cursor';
+      if (!cursor) {
+        cursor = document.createElement('span');
+        cursor.className = 'cursor';
+      }
       currentAnswerContent.appendChild(cursor);
     } catch (e) {
       console.error('Render error:', e);
@@ -1948,6 +1972,7 @@ ipcRenderer.on('answer-chunk', (_, chunk) => {
     const container = $('chatContainer');
     if (container) {
       if (currentInterviewerPair) { currentInterviewerPair.remove(); currentInterviewerPair = null; }
+      currentInterviewerContentEl = null;
       const idleEl = $('idle');
       if (idleEl) hide(idleEl);
       currentPair = document.createElement('div');
@@ -1989,7 +2014,7 @@ ipcRenderer.on('answer-chunk', (_, chunk) => {
     }
   }
 
-  // Render first token synchronously with zero delay; lightly throttle subsequent markdown reparses
+  // Render first token synchronously with zero delay; scale markdown reparses cleanly on long answers
   if (isFirstChunk) {
     cancelPendingChunkRender();
     renderCurrentAnswerNow();
@@ -1998,7 +2023,7 @@ ipcRenderer.on('answer-chunk', (_, chunk) => {
 
   const now = Date.now();
   if (!pendingChunkTimer && !pendingChunkRaf) {
-    const dynamicThrottle = Math.min(90, 20 + Math.floor(currentA.length / 3000) * 15);
+    const dynamicThrottle = Math.min(120, 24 + Math.floor(currentA.length / 2000) * 16);
     const timeSinceLast = now - lastChunkRenderTime;
     const delay = timeSinceLast >= dynamicThrottle ? 0 : (dynamicThrottle - timeSinceLast);
     pendingChunkTimer = setTimeout(() => {
@@ -2135,6 +2160,7 @@ ipcRenderer.on('answer-clear', () => {
   currentPair = null;
   currentCandidatePair = null;
   currentInterviewerPair = null;
+  currentInterviewerContentEl = null;
   currentAnswerContent = null;
   qaCount = 0;
   $('qCount').textContent = '0 Q&As';
@@ -2148,6 +2174,7 @@ window.addEventListener('beforeunload', () => {
   if (currentTimerInterval) { clearInterval(currentTimerInterval); currentTimerInterval = null; }
   if (overlayToastTimer) { clearTimeout(overlayToastTimer); overlayToastTimer = null; }
   if (altAScrollTimer) { clearTimeout(altAScrollTimer); altAScrollTimer = null; }
+  if (overlayInputFocusTimer) { clearTimeout(overlayInputFocusTimer); overlayInputFocusTimer = null; }
 });
 
 function applyOverlayTheme(theme) {

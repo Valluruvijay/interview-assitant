@@ -109,7 +109,7 @@ input[type=range]{flex:1;accent-color:var(--accent);height:4px;}
 .hint{font-size:11px;color:var(--text3);margin-top:4px;line-height:1.4;}
 .divider{height:1px;background:var(--border);margin:12px 0;}
 .style-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px;}
-.style-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;cursor:pointer;transition:all 0.15s;}
+.style-card{background:var(--bg2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;cursor:pointer;transition:border-color 0.12s,background-color 0.12s;}
 .style-card.active{border-color:rgba(29,158,117,0.5);background:rgba(29,158,117,0.08);}
 .style-card:hover:not(.active){border-color:var(--border2);}
 .sc-name{font-size:12px;font-weight:500;color:var(--text);margin-bottom:2px;}
@@ -127,7 +127,7 @@ kbd{font-size:10px;background:var(--bg3);border:1px solid var(--border2);border-
 .klabel{font-size:11px;color:var(--text2);}
 .usage-bar{height:4px;background:var(--bg3);border-radius:2px;overflow:hidden;margin-top:5px;}
 .usage-fill{height:100%;background:var(--accent);border-radius:2px;transition:width 0.3s;}
-.upload-drop{background:var(--bg2);border:1px dashed var(--border2);border-radius:8px;padding:12px;text-align:center;color:var(--text2);font-size:12px;transition:all 0.15s;cursor:pointer;}
+.upload-drop{background:var(--bg2);border:1px dashed var(--border2);border-radius:8px;padding:12px;text-align:center;color:var(--text2);font-size:12px;transition:border-color 0.12s,background-color 0.12s;cursor:pointer;}
 .upload-drop:hover{border-color:var(--accent);background:var(--bg3);}
 .upload-drop.drag{border-color:var(--accent);background:rgba(29,158,117,0.08);color:var(--accent);}
 .file-list{display:flex;flex-direction:column;gap:6px;margin-top:8px;max-height:150px;overflow-y:auto;}
@@ -143,6 +143,7 @@ kbd{font-size:10px;background:var(--bg3);border:1px solid var(--border2);border-
 .tech-search{width:100%;background:var(--bg3);border:1px solid var(--border);border-radius:6px;padding:8px 10px;font-size:12px;color:var(--text);margin-bottom:10px;outline:none;}
 .tech-search:focus{border-color:var(--accent);}
 .tech-grid{display:grid;grid-template-columns:1fr;gap:12px;max-height:200px;overflow-y:auto;padding-right:5px;}
+.tech-category{content-visibility:auto;contain-intrinsic-size:64px;}
 .tech-category-title{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1px;margin-bottom:6px;font-weight:600;}
 .tech-pills{display:flex;flex-wrap:wrap;gap:5px;}
 .tech-selected-area{margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid var(--border);display:flex;flex-wrap:wrap;gap:5px;}
@@ -154,8 +155,8 @@ kbd{font-size:10px;background:var(--bg3);border:1px solid var(--border2);border-
 @keyframes spin{to{transform:rotate(360deg);}}
 html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .loader-spinner{animation:none !important;}
 .setup-text{font-size:14px;font-weight:600;color:var(--text);text-align:center;max-width:280px;line-height:1.5;}
-.prompt-preview{position:fixed;inset:0;background:rgba(13,17,23,0.94);z-index:300;display:none;align-items:center;justify-content:center;padding:18px;}
-.prompt-card{width:min(760px,100%);max-height:88vh;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;display:flex;flex-direction:column;box-shadow:0 18px 50px rgba(0,0,0,0.35);}
+.prompt-preview{position:fixed;inset:0;background:rgba(13,17,23,0.94);z-index:300;display:none;align-items:center;justify-content:center;padding:18px;contain:layout paint;}
+.prompt-card{width:min(760px,100%);max-height:88vh;background:var(--bg2);border:1px solid var(--border2);border-radius:8px;display:flex;flex-direction:column;box-shadow:0 8px 24px rgba(0,0,0,0.3);contain:layout style;}
 .prompt-head{padding:14px 16px;border-bottom:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:12px;}
 .prompt-title{font-size:14px;font-weight:650;color:var(--text);}
 .prompt-meta{font-size:11px;color:var(--accent);}
@@ -204,16 +205,6 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
       window.closeAppFresh = function() {
         try { ipcRenderer.send('close-app'); } catch(e) { console.error(e); }
       };
-      window.addEventListener('DOMContentLoaded', () => {
-        document.getElementById('titlebarMinBtn')?.addEventListener('click', (e) => {
-          e.stopPropagation();
-          window.minimizeControl();
-        });
-        document.getElementById('titlebarCloseBtn')?.addEventListener('click', (e) => {
-          e.stopPropagation();
-          window.closeAppFresh();
-        });
-      });
     } catch(err) {
       console.warn('[Early titlebar handler]', err);
     }
@@ -764,6 +755,7 @@ let silenceDelayMs = 700;
 let isGenerating = false;
 let isLongQuestionMode = false;
 let activeAbortController = null;
+let activeAskGeneration = 0;
 let usageCount = 0;
 let currentSessionQA = [];
 let currentCandidateLog = [];
@@ -865,25 +857,53 @@ const TECH_CATEGORIES = {
 };
 
 // ── TECH SELECTION LOGIC ─────────────────────────────────
+let techGridRendered = false;
+
 function renderTechGrid(filter = '') {
   const grid = $('techGrid');
-  const term = filter.toLowerCase();
-  let html = '';
-
-  for (const [cat, techs] of Object.entries(TECH_CATEGORIES)) {
-    const filteredTechs = techs.filter(t => t.toLowerCase().includes(term));
-    if (filteredTechs.length === 0) continue;
-
-    html += `<div class="tech-category">`;
-    html += `<div class="tech-category-title">${esc(cat)}</div>`;
-    html += `<div class="tech-pills">`;
-    filteredTechs.forEach(t => {
-      const isSelected = selectedTechs.has(t);
-      html += `<div class="pill ${isSelected ? 'active' : ''}" data-tech="${esc(t)}" onclick="toggleTech(this.dataset.tech)">${esc(t)}</div>`;
-    });
-    html += `</div></div>`;
+  if (!grid) return;
+  const term = String(filter || '').toLowerCase().trim();
+  if (!techGridRendered) {
+    let html = '';
+    for (const [cat, techs] of Object.entries(TECH_CATEGORIES)) {
+      html += `<div class="tech-category">`;
+      html += `<div class="tech-category-title">${esc(cat)}</div>`;
+      html += `<div class="tech-pills">`;
+      techs.forEach(t => {
+        const isSelected = selectedTechs.has(t);
+        html += `<div class="pill ${isSelected ? 'active' : ''}" data-tech="${esc(t)}" data-tech-lower="${esc(t.toLowerCase())}" onclick="toggleTech(this.dataset.tech)">${esc(t)}</div>`;
+      });
+      html += `</div></div>`;
+    }
+    grid.innerHTML = html;
+    techGridRendered = true;
   }
-  grid.innerHTML = html;
+  const cats = grid.children;
+  for (let c = 0; c < cats.length; c++) {
+    const catEl = cats[c];
+    const pillsRow = catEl.lastElementChild;
+    if (!pillsRow) continue;
+    let visibleCount = 0;
+    const pills = pillsRow.children;
+    for (let p = 0; p < pills.length; p++) {
+      const pill = pills[p];
+      const match = !term || (pill.dataset.techLower || '').includes(term);
+      pill.style.display = match ? '' : 'none';
+      if (match) visibleCount++;
+    }
+    catEl.style.display = visibleCount > 0 ? '' : 'none';
+  }
+}
+
+function syncTechPillActive(tech, isActive) {
+  const grid = $('techGrid');
+  if (!grid || !techGridRendered) return;
+  const pills = grid.querySelectorAll('.pill');
+  for (let i = 0; i < pills.length; i++) {
+    if (pills[i].dataset.tech === tech) {
+      pills[i].classList.toggle('active', isActive);
+    }
+  }
 }
 
 function renderSelectedTechs() {
@@ -905,15 +925,21 @@ function renderSelectedTechs() {
 }
 
 function toggleTech(tech) {
+  let isActive;
   if (selectedTechs.has(tech)) {
     selectedTechs.delete(tech);
+    isActive = false;
   } else {
     selectedTechs.add(tech);
+    isActive = true;
   }
   cachedSessionSystemPrompt = null;
   chatgptPromptApproved = false;
-  $('techSearch').value = '';
-  renderTechGrid();
+  if ($('techSearch')?.value) {
+    $('techSearch').value = '';
+    renderTechGrid('');
+  }
+  syncTechPillActive(tech, isActive);
   renderSelectedTechs();
   saveS({ setupTechs: Array.from(selectedTechs) });
 }
@@ -929,7 +955,8 @@ function addCustomTech() {
     cachedSessionSystemPrompt = null;
     chatgptPromptApproved = false;
     $('techSearch').value = '';
-    renderTechGrid();
+    renderTechGrid('');
+    syncTechPillActive(val, true);
     renderSelectedTechs();
     saveS({ setupTechs: Array.from(selectedTechs) });
   }
@@ -939,7 +966,10 @@ function clearSelectedTechs() {
   selectedTechs.clear();
   cachedSessionSystemPrompt = null;
   chatgptPromptApproved = false;
-  renderTechGrid($('techSearch')?.value || '');
+  const grid = $('techGrid');
+  if (grid && techGridRendered) {
+    grid.querySelectorAll('.pill.active').forEach(p => p.classList.remove('active'));
+  }
   renderSelectedTechs();
   saveS({ setupTechs: [] });
   setStatus('Cleared selected technologies & tools.');
@@ -1002,6 +1032,7 @@ function updateSessionNamePreview() {
     : `Session name (company optional): ${sample}`;
 }
 
+let companyAutoSaveTimer = null;
 function handleCompanyNameChange() {
   currentCompany = $('companyNameInput')?.value?.trim() || '';
   const clearBtn = $('clearCompanyBtn');
@@ -1011,7 +1042,11 @@ function handleCompanyNameChange() {
   updateSessionNamePreview();
   saveS({ setupCompany: currentCompany });
   if (currentSessionId && currentSessionQA.length) {
-    autoSaveSession();
+    if (companyAutoSaveTimer) clearTimeout(companyAutoSaveTimer);
+    companyAutoSaveTimer = setTimeout(() => {
+      companyAutoSaveTimer = null;
+      autoSaveSession();
+    }, 800);
   }
 }
 
@@ -1755,7 +1790,6 @@ async function mockAskQuestion(question) {
   $('displaySelect').innerHTML = displays.map(d => `<option value="${esc(d.index)}">${esc(d.label)}</option>`).join('');
 
   initReferenceUpload();
-  renderTechGrid();
   renderSelectedTechs();
   updateUsage();
   loadAudioDevices();
@@ -1853,6 +1887,9 @@ ipcRenderer.on('control-visibility-changed', (_, vis) => {
 
 window.addEventListener('beforeunload', () => {
   flushPendingSettings();
+  clearInterviewStartTimers();
+  if (activeAbortController) { try { activeAbortController.abort(); } catch (_) {} activeAbortController = null; }
+  if (companyAutoSaveTimer) { clearTimeout(companyAutoSaveTimer); companyAutoSaveTimer = null; }
   if (saveApiKeyDebounceTimer) { clearTimeout(saveApiKeyDebounceTimer); saveApiKeyDebounceTimer = null; }
   if (deviceChangeDebounceTimer) { clearTimeout(deviceChangeDebounceTimer); deviceChangeDebounceTimer = null; }
   if (powerResumeTimer) { clearTimeout(powerResumeTimer); powerResumeTimer = null; }
@@ -1968,11 +2005,12 @@ async function parseFileObject(file) {
 
   const chunks = chunkReferenceText(text || '');
   const chunksLower = chunks.map(c => c.toLowerCase());
+  const previewText = (text || '').slice(0, 6000);
   return {
     name,
     size,
     type: ext,
-    text: text || '',
+    text: previewText,
     warning: warning || (text ? '' : (chunks.length ? '' : 'No text could be extracted.')),
     chunks,
     chunksLower
@@ -2142,19 +2180,30 @@ function buildResumeContext(question) {
 function buildReferenceContext(question) {
   if (!referenceFiles.length) return '';
   const queryTerms = tokenizeForSearch(`${question} ${jdTextData} ${Array.from(selectedTechs).join(' ')}`);
+  if (!queryTerms.length) {
+    return referenceFiles
+      .flatMap(file => (file.chunks || []).slice(0, 2).map((chunk, index) => `Source: ${file.name} chunk ${index + 1}\n${chunk}`))
+      .slice(0, 5)
+      .join('\n\n---\n\n')
+      .slice(0, 6000);
+  }
   const scored = [];
   for (const file of referenceFiles) {
     if (!file.chunks.length) {
       scored.push({ score: 0, file: file.name, text: `[Attached ${file.type || 'file'}: ${file.name}. ${file.warning || 'No text was extracted.'}]` });
       continue;
     }
-    const lowerList = file.chunksLower || file.chunks.map(c => c.toLowerCase());
-    file.chunks.forEach((chunk, index) => {
-      const haystack = lowerList[index] || '';
+    const lowerList = file.chunksLower || [];
+    for (let index = 0; index < file.chunks.length; index++) {
+      const haystack = lowerList[index] || file.chunks[index].toLowerCase();
       let score = 0;
-      queryTerms.forEach(term => { if (haystack.includes(term)) score += 1; });
-      scored.push({ score, file: file.name, index, text: chunk });
-    });
+      for (let t = 0; t < queryTerms.length; t++) {
+        if (haystack.includes(queryTerms[t])) score += 1;
+      }
+      if (score > 0 || scored.length < 5) {
+        scored.push({ score, file: file.name, index, text: file.chunks[index] });
+      }
+    }
   }
   return scored
     .sort((a, b) => b.score - a.score)
@@ -2282,6 +2331,7 @@ async function ensureLiveMicStream() {
 }
 
 let isMicStarting = false;
+let micSessionToken = 0;
 let isSelfHealingRunning = false;
 let geminiMicSourceNode = null;
 let geminiSysSourceNode = null;
@@ -2558,7 +2608,7 @@ async function acquireDesktopSystemCapture() {
     if (desktopSourceId) {
       logDebug('✅ Requesting System Audio from desktopSourceId: ' + desktopSourceId);
       try {
-        // Request minimal 1fps video constraint to avoid full-screen 30fps compositor overhead
+        // Request minimal 1fps video constraint to avoid full-screen compositor overhead
         sysStream = await navigator.mediaDevices.getUserMedia({
           audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } },
           video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId, maxWidth: 64, maxHeight: 64, maxFrameRate: 1 } }
@@ -2566,8 +2616,11 @@ async function acquireDesktopSystemCapture() {
       } catch (_) {
         sysStream = await navigator.mediaDevices.getUserMedia({
           audio: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } },
-          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId } }
+          video: { mandatory: { chromeMediaSource: 'desktop', chromeMediaSourceId: desktopSourceId, maxWidth: 64, maxHeight: 64, maxFrameRate: 1 } }
         });
+      }
+      if (sysStream && typeof sysStream.getVideoTracks === 'function') {
+        sysStream.getVideoTracks().forEach(vt => { try { vt.enabled = false; } catch (_) {} });
       }
     }
   } else {
@@ -2654,13 +2707,17 @@ function scheduleSelfHealingRestart(reason = 'audio-health-check') {
       stopRecorderSafely(sysMediaRecorder);
 
       // 2. If system stream tracks died, clear and re-acquire once if needed
+      let refreshedAudioOnly = null;
       if (reason === 'watchdog-sys-ended' || reason === 'system-power-resume' || (systemStream && !isStreamAlive(systemStream))) {
         safeStopStream(systemStream);
         systemStream = null;
         cleanupSysAnalyser();
         const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
         if (!isPracticeMode) {
-          try { await acquireDesktopSystemCapture(); } catch (_) {}
+          try {
+            const cap = await acquireDesktopSystemCapture();
+            refreshedAudioOnly = cap?.audioOnlyStream || null;
+          } catch (_) {}
         }
       }
 
@@ -2687,9 +2744,9 @@ function scheduleSelfHealingRestart(reason = 'audio-health-check') {
 
       // 5. Reconnect active STT engine with fresh stream
       if (isGeminiSttEngine(sttEngine)) {
-        if (window.activeGeminiReconnect) window.activeGeminiReconnect();
+        if (window.activeGeminiReconnect) window.activeGeminiReconnect(refreshedAudioOnly);
       } else {
-        if (window.activeDeepgramReconnect) window.activeDeepgramReconnect();
+        if (window.activeDeepgramReconnect) window.activeDeepgramReconnect(refreshedAudioOnly);
       }
     } finally {
       isSelfHealingRunning = false;
@@ -2742,13 +2799,26 @@ function startAudioWatchdog() {
         else if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
       }
     } else if (isGeminiSttEngine(sttEngine)) {
-      if (geminiSysSocket && (geminiSysSocket.readyState === WebSocket.CLOSING || geminiSysSocket.readyState === WebSocket.CLOSED) && systemStream) {
-        if (connectors?.reconnectSys) connectors.reconnectSys();
-        else if (window.activeSysReconnectScheduler) window.activeSysReconnectScheduler();
+      if (geminiSysSocket && systemStream) {
+        const stuckSetup = geminiSysSocket.readyState === WebSocket.OPEN && !geminiSysSetupDone && geminiSysSocket._openedAt && (Date.now() - geminiSysSocket._openedAt > 12000);
+        if (stuckSetup) {
+          console.warn('[Audio Watchdog] Gemini system socket stalled before setupComplete — resetting');
+          safeCloseSocket(geminiSysSocket);
+        }
+        if (geminiSysSocket.readyState === WebSocket.CLOSING || geminiSysSocket.readyState === WebSocket.CLOSED) {
+          if (connectors?.reconnectSys) connectors.reconnectSys();
+          else if (window.activeSysReconnectScheduler) window.activeSysReconnectScheduler();
+        }
       }
-      if (geminiSocket && (geminiSocket.readyState === WebSocket.CLOSING || geminiSocket.readyState === WebSocket.CLOSED) && micStream) {
-        if (connectors?.reconnectMic) connectors.reconnectMic();
-        else if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
+      if (geminiSocket && micStream) {
+        const stuckSetup = geminiSocket.readyState === WebSocket.OPEN && !geminiSetupDone && geminiSocket._openedAt && (Date.now() - geminiSocket._openedAt > 12000);
+        if (stuckSetup) {
+          safeCloseSocket(geminiSocket);
+        }
+        if (geminiSocket.readyState === WebSocket.CLOSING || geminiSocket.readyState === WebSocket.CLOSED) {
+          if (connectors?.reconnectMic) connectors.reconnectMic();
+          else if (window.activeMicReconnectScheduler) window.activeMicReconnectScheduler();
+        }
       }
     }
   }, 15000);
@@ -2792,6 +2862,7 @@ function switchTab(name, el) {
   document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
   if (targetTab) targetTab.classList.add('active');
   if (targetPanel) targetPanel.classList.add('active');
+  if (name === 'setup' && !techGridRendered) renderTechGrid($('techSearch')?.value || '');
   if (name === 'sessions') loadSessions();
   if (name === 'live') updateSessionNamePreview();
 }
@@ -2838,6 +2909,11 @@ async function handleMicDeviceChange() {
   if (!select) return;
   window.savedMicDeviceId = select.value;
   saveS({ selectedMicDeviceId: select.value });
+  if (isListening) {
+    setStatus('Switching microphone…');
+    restartMicSafely();
+    return;
+  }
   setStatus('Microphone changed. Testing selected input...');
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: getAudioConstraints(), video: false });
@@ -2846,9 +2922,6 @@ async function handleMicDeviceChange() {
     clearMicError();
   } catch (err) {
     showMicError('Selected mic is unavailable: ' + err.message);
-  }
-  if (isListening) {
-    restartMicSafely();
   }
 }
 
@@ -2898,16 +2971,22 @@ async function loadAudioDevices() {
   }
 }
 
-// Auto-detect earphone plug/unplug and refresh device list (debounced to prevent wake/Bluetooth burst stalls)
+// Auto-detect earphone plug/unplug and refresh device list (only restart active listening if active device dropped)
 navigator.mediaDevices.addEventListener('devicechange', () => {
   if (deviceChangeDebounceTimer) clearTimeout(deviceChangeDebounceTimer);
   deviceChangeDebounceTimer = setTimeout(async () => {
     deviceChangeDebounceTimer = null;
     if (window.isSystemSuspended) return;
-    console.log('[Audio] Device change detected — refreshing device list');
+    const prevMicId = $('micDeviceSelect')?.value || window.savedMicDeviceId || '';
+    const prevSysId = $('sysDeviceSelect')?.value || window.savedSysDeviceId || 'desktop';
     await loadAudioDevices();
-    if (isListening) {
-      console.log('[Audio] Restarting mic with updated device...');
+    if (!isListening) return;
+    const micStillLive = isStreamAlive(micStream);
+    const micExists = !prevMicId || prevMicId === 'default' || Array.from($('micDeviceSelect')?.options || []).some(o => o.value === prevMicId);
+    const sysStillLive = !systemStream || isStreamAlive(systemStream);
+    const sysExists = prevSysId === 'desktop' || Array.from($('sysDeviceSelect')?.options || []).some(o => o.value === prevSysId);
+    if (!micStillLive || !micExists || !sysStillLive || !sysExists) {
+      console.log('[Audio] Active device changed/disconnected — restarting mic cleanly...');
       restartMicSafely();
     }
   }, 800);
@@ -2994,6 +3073,7 @@ async function transcribeChunk(blob) {
 async function startMic() {
   if (isMicStarting || isListening) return;
   isMicStarting = true;
+  const activeMicToken = ++micSessionToken;
   try {
     const gemStt = getGeminiSttConfig(sttEngine);
     if (gemStt) {
@@ -3015,7 +3095,7 @@ async function startMic() {
         return;
       }
       console.log(`[Audio] Starting ${label} STT (${modelTag})...`);
-      await startGeminiLiveMic(geminiKey, modelTag, label);
+      await startGeminiLiveMic(geminiKey, modelTag, label, activeMicToken);
     } else {
       // Deepgram Nova-3 — never embed or fall back to hardcoded keys in source
       const dgKey = ($('deepgramApiKey')?.value?.trim()) ||
@@ -3027,7 +3107,7 @@ async function startMic() {
         return;
       }
       console.log('[Audio] Starting Deepgram Nova-3 STT...');
-      await startDeepgramMic(dgKey);
+      await startDeepgramMic(dgKey, activeMicToken);
     }
   } finally {
     isMicStarting = false;
@@ -3408,7 +3488,7 @@ function buildGeminiSttSetupPayload(modelName) {
   return { setup };
 }
 
-async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcribe-live', engineLabel = '') {
+async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcribe-live', engineLabel = '', activeMicToken = micSessionToken) {
   const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
   const sttLabel = engineLabel || getGeminiSttConfig(sttEngine)?.label || 'Gemini Live STT';
   if (!apiKey) { showMicError(`Enter your Google Gemini API key first for ${sttLabel}.`); return; }
@@ -3429,6 +3509,14 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
     showMicError(`Mic access denied: ${fallbackErr.message}`);
     return;
   }
+  if (activeMicToken !== micSessionToken) {
+    safeStopStream(sysStream);
+    safeStopStream(micStream);
+    systemStream = null;
+    micStream = null;
+    cleanupSysAnalyser();
+    return;
+  }
 
   isListening = true;
   if ($('startInterviewBtn')) {
@@ -3447,9 +3535,15 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
   ipcRenderer.send('mic-state-changed', true);
 
   const geminiWsUrl = `wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=${apiKey}`;
+  const MAX_GEMINI_RECONNECTS = 8;
+  let geminiFatalError = false;
 
   function scheduleGeminiMicReconnect(customDelay = null) {
-    if (!isListening || window.isSystemSuspended || isPracticeMode) return;
+    if (!isListening || geminiFatalError || window.isSystemSuspended || isPracticeMode) return;
+    if (micReconnectAttempts >= MAX_GEMINI_RECONNECTS) {
+      showMicError(`${sttLabel} mic stopped after ${MAX_GEMINI_RECONNECTS} failed retries. Verify Google API key/quota and restart.`);
+      return;
+    }
     if (micReconnectTimer) clearTimeout(micReconnectTimer);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       registerOnlineHook('gemini-mic', () => scheduleGeminiMicReconnect(500));
@@ -3462,14 +3556,18 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
       showMicError(`Gemini STT mic disconnected (retry #${micReconnectAttempts}). Check Google API key or internet.`);
     }
     micReconnectTimer = setTimeout(async () => {
-      if (!isListening || window.isSystemSuspended) return;
+      if (!isListening || geminiFatalError || window.isSystemSuspended) return;
       await ensureLiveMicStream();
       connectGeminiMicSocket();
     }, delay);
   }
 
   function scheduleGeminiSysReconnect(customDelay = null) {
-    if (!isListening || window.isSystemSuspended) return;
+    if (!isListening || geminiFatalError || window.isSystemSuspended) return;
+    if (sysReconnectAttempts >= MAX_GEMINI_RECONNECTS) {
+      showMicError(`${sttLabel} stopped after ${MAX_GEMINI_RECONNECTS} failed retries. Verify Google API key/quota and restart.`);
+      return;
+    }
     if (sysReconnectTimer) clearTimeout(sysReconnectTimer);
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       registerOnlineHook('gemini-sys', () => scheduleGeminiSysReconnect(500));
@@ -3482,28 +3580,34 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
       showMicError(`Gemini STT audio stream disconnected (retry #${sysReconnectAttempts}). Check Google API key or internet.`);
     }
     sysReconnectTimer = setTimeout(() => {
-      if (!isListening || window.isSystemSuspended) return;
+      if (!isListening || geminiFatalError || window.isSystemSuspended) return;
       connectGeminiSysSocket();
     }, delay);
   }
 
   // SOCKET: SYSTEM AUDIO (Interviewer)
-  function connectGeminiSysSocket() {
+  function connectGeminiSysSocket(overrideAudioStream = null) {
+    if (overrideAudioStream) {
+      audioOnlyStream = overrideAudioStream;
+      sysStream = systemStream || sysStream;
+    }
     const treatMicAsInterviewer = isPracticeMode || !sysStream || !audioOnlyStream;
     const streamToUse = treatMicAsInterviewer ? micStream : audioOnlyStream;
-    if (!isListening || !streamToUse || window.isSystemSuspended) return;
+    if (!isListening || geminiFatalError || !streamToUse || window.isSystemSuspended) return;
 
     try {
       safeCloseSocket(geminiSysSocket);
       geminiSysSetupDone = false;
       const sock = new WebSocket(geminiWsUrl);
       geminiSysSocket = sock;
+      let sysMsgQueue = Promise.resolve();
 
       sock.onopen = async () => {
         if (!isListening || window.isSystemSuspended || geminiSysSocket !== sock) {
           safeCloseSocket(sock);
           return;
         }
+        sock._openedAt = Date.now();
         logDebug(`✅ ${sttLabel} (System) WebSocket OPENED!`);
         sysReconnectAttempts = 0;
         clearMicError();
@@ -3540,10 +3644,11 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         }
       };
 
-      sock.onmessage = async (msg) => {
+      const handleGeminiSysPayload = (rawText) => {
+        if (geminiSysSocket !== sock) return;
         window.lastSpeechOrActivityTime = Date.now();
         try {
-          const data = JSON.parse(await wsPayload(msg));
+          const data = JSON.parse(rawText);
           if (data.setupComplete) {
             geminiSysSetupDone = true;
             logDebug(`✅ ${sttLabel} (System) Setup Complete!`);
@@ -3551,6 +3656,9 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
           }
           if (data.error) {
             const errMsg = data.error.message || JSON.stringify(data.error);
+            if (/api key|unauthorized|permission|not found|invalid.*key|quota/i.test(errMsg)) {
+              geminiFatalError = true;
+            }
             logDebug('❌ Gemini STT setup/runtime error: ' + errMsg);
             showMicError('Gemini STT error: ' + errMsg);
             return;
@@ -3622,6 +3730,14 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         }
       };
 
+      sock.onmessage = (msg) => {
+        if (typeof msg.data === 'string') {
+          sysMsgQueue = sysMsgQueue.then(() => handleGeminiSysPayload(msg.data));
+          return;
+        }
+        sysMsgQueue = sysMsgQueue.then(() => wsPayload(msg)).then(handleGeminiSysPayload).catch(() => {});
+      };
+
       sock.onerror = () => {
         logDebug(`❌ ${sttLabel} socket error`);
         showMicError(`${sttLabel} socket error. Check your Google API key and internet connection.`);
@@ -3629,10 +3745,13 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
 
       sock.onclose = (e) => {
         logDebug(`⚠ Gemini Transcribe socket closed (${e.code || 'no-code'}). Reconnecting if still listening...`);
+        if (e.code === 1008 || (e.code >= 4000 && e.code < 4100)) {
+          geminiFatalError = true;
+        }
         if (!geminiSysSetupDone) {
           setStatus(`⚠ Gemini Live closed before setup (code ${e.code || 'none'}) — check the model ID and Google key.`);
         }
-        if (isListening && !window.isSystemSuspended && (isPracticeMode ? micStream : (audioOnlyStream || sysStream))) {
+        if (!geminiFatalError && isListening && !window.isSystemSuspended && (isPracticeMode ? micStream : (audioOnlyStream || sysStream))) {
           scheduleGeminiSysReconnect();
         }
       };
@@ -3644,18 +3763,20 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
 
   // SOCKET: CANDIDATE MIC (When not in practice mode)
   function connectGeminiMicSocket() {
-    if (!isListening || !micStream || isPracticeMode || window.isSystemSuspended) return;
+    if (!isListening || geminiFatalError || !micStream || isPracticeMode || window.isSystemSuspended) return;
     try {
       safeCloseSocket(geminiSocket);
       geminiSetupDone = false;
       const sock = new WebSocket(geminiWsUrl);
       geminiSocket = sock;
+      let micMsgQueue = Promise.resolve();
 
       sock.onopen = async () => {
         if (!isListening || window.isSystemSuspended || geminiSocket !== sock) {
           safeCloseSocket(sock);
           return;
         }
+        sock._openedAt = Date.now();
         micReconnectAttempts = 0;
         clearMicError();
         sock.send(JSON.stringify(buildGeminiSttSetupPayload(modelName)));
@@ -3689,16 +3810,20 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         } catch (_) {}
       };
 
-      sock.onmessage = async (msg) => {
+      const handleGeminiMicPayload = (rawText) => {
+        if (geminiSocket !== sock) return;
         window.lastSpeechOrActivityTime = Date.now();
         try {
-          const data = JSON.parse(await wsPayload(msg));
+          const data = JSON.parse(rawText);
           if (data.setupComplete) {
             geminiSetupDone = true;
             return;
           }
           if (data.error) {
             const errMsg = data.error.message || JSON.stringify(data.error);
+            if (/api key|unauthorized|permission|not found|invalid.*key|quota/i.test(errMsg)) {
+              geminiFatalError = true;
+            }
             logDebug('❌ Gemini mic STT error: ' + errMsg);
             return;
           }
@@ -3735,8 +3860,19 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
         } catch(_) {}
       };
 
-      sock.onclose = () => {
-        if (isListening && !window.isSystemSuspended && !isPracticeMode) {
+      sock.onmessage = (msg) => {
+        if (typeof msg.data === 'string') {
+          micMsgQueue = micMsgQueue.then(() => handleGeminiMicPayload(msg.data));
+          return;
+        }
+        micMsgQueue = micMsgQueue.then(() => wsPayload(msg)).then(handleGeminiMicPayload).catch(() => {});
+      };
+
+      sock.onclose = (e) => {
+        if (e && (e.code === 1008 || (e.code >= 4000 && e.code < 4100))) {
+          geminiFatalError = true;
+        }
+        if (!geminiFatalError && isListening && !window.isSystemSuspended && !isPracticeMode) {
           scheduleGeminiMicReconnect();
         }
       };
@@ -3746,11 +3882,11 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
   window.activeMicReconnectScheduler = scheduleGeminiMicReconnect;
   window.activeSysReconnectScheduler = scheduleGeminiSysReconnect;
   window.activeSttConnectors = {
-    reconnectSys: connectGeminiSysSocket,
+    reconnectSys: (freshAudioOnly) => connectGeminiSysSocket(freshAudioOnly || null),
     reconnectMic: () => { if (!isPracticeMode) connectGeminiMicSocket(); }
   };
-  window.activeGeminiReconnect = () => {
-    connectGeminiSysSocket();
+  window.activeGeminiReconnect = (freshAudioOnly) => {
+    connectGeminiSysSocket(freshAudioOnly || null);
     if (!isPracticeMode) connectGeminiMicSocket();
   };
   startAudioWatchdog();
@@ -3760,7 +3896,7 @@ async function startGeminiLiveMic(apiKey, modelName = 'models/gemini-3.5-transcr
   }
 }
 
-async function startDeepgramMic(apiKey) {
+async function startDeepgramMic(apiKey, activeMicToken = micSessionToken) {
   const isPracticeMode = document.getElementById('practiceModeToggle')?.checked || false;
 
   if (!apiKey) { showMicError('Enter your Deepgram API key first.'); return; }
@@ -3777,6 +3913,14 @@ async function startDeepgramMic(apiKey) {
     systemStream = null;
     cleanupSysAnalyser();
     showMicError(`Mic access denied: ${fallbackErr.message}`);
+    return;
+  }
+  if (activeMicToken !== micSessionToken) {
+    safeStopStream(sysStream);
+    safeStopStream(micStream);
+    systemStream = null;
+    micStream = null;
+    cleanupSysAnalyser();
     return;
   }
 
@@ -3804,6 +3948,9 @@ async function startDeepgramMic(apiKey) {
   // Deepgram enforces utterance_end_ms >= 1000 (minimum step size 1000ms); values < 1000 return HTTP 400.
   const wsUrl = `wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&punctuate=true&interim_results=true&endpointing=250&utterance_end_ms=1000${keytermParam ? '&' + keytermParam : ''}`;
   const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus') ? 'audio/webm;codecs=opus' : 'audio/webm';
+  const MAX_DG_RECONNECTS = 8;
+  let cachedInterviewerWordsKey = '';
+  let cachedInterviewerWordsSet = null;
 
   // KEEP-ALIVE TIMER
   if (dgHeartbeatTimer) clearInterval(dgHeartbeatTimer);
@@ -3815,6 +3962,10 @@ async function startDeepgramMic(apiKey) {
 
   function scheduleMicReconnect(customDelay = null) {
     if (!isListening || window.isSystemSuspended) return;
+    if (micReconnectAttempts >= MAX_DG_RECONNECTS) {
+      showMicError(`Deepgram mic stopped after ${MAX_DG_RECONNECTS} failed retries. Check Deepgram key or internet.`);
+      return;
+    }
     if (micReconnectTimer) clearTimeout(micReconnectTimer);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -3843,6 +3994,10 @@ async function startDeepgramMic(apiKey) {
 
   function scheduleSysReconnect(customDelay = null) {
     if (!isListening || window.isSystemSuspended || !systemStream) return;
+    if (sysReconnectAttempts >= MAX_DG_RECONNECTS) {
+      showMicError(`Deepgram system audio stopped after ${MAX_DG_RECONNECTS} failed retries. Check Deepgram key or internet.`);
+      return;
+    }
     if (sysReconnectTimer) clearTimeout(sysReconnectTimer);
 
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -3913,13 +4068,21 @@ async function startDeepgramMic(apiKey) {
           if (transcript) {
             pulseWaveform();
 
-            const interviewerText = (window.currentInterviewerText || '').toLowerCase();
+            const rawInterviewer = window.currentInterviewerText || '';
             const micText = transcript.toLowerCase();
             let isCrossTalk = false;
-            if (!isPracticeMode && interviewerText.length > 5 && micText.length > 5) {
+            if (!isPracticeMode && rawInterviewer.length > 5 && micText.length > 5) {
+              if (rawInterviewer !== cachedInterviewerWordsKey) {
+                cachedInterviewerWordsKey = rawInterviewer;
+                cachedInterviewerWordsSet = new Set(rawInterviewer.toLowerCase().match(/[a-z]{3,}/g) || []);
+              }
               const micWords = micText.match(/[a-z]{3,}/g) || [];
-              const interviewerWords = new Set(interviewerText.match(/[a-z]{3,}/g) || []);
-              const matchCount = micWords.filter(w => interviewerWords.has(w)).length;
+              let matchCount = 0;
+              if (cachedInterviewerWordsSet) {
+                for (let m = 0; m < micWords.length; m++) {
+                  if (cachedInterviewerWordsSet.has(micWords[m])) matchCount++;
+                }
+              }
               const matchRatio = micWords.length > 0 ? matchCount / micWords.length : 0;
               if (matchRatio >= 0.55) {
                 isCrossTalk = true;
@@ -4002,8 +4165,12 @@ async function startDeepgramMic(apiKey) {
   }
 
   // SOCKET 2: SYSTEM AUDIO (Raw Stream)
-  function connectSysSocket() {
-    if (!isListening || !systemStream || window.isSystemSuspended) return;
+  function connectSysSocket(overrideAudioStream = null) {
+    if (overrideAudioStream) {
+      audioOnlyStream = overrideAudioStream;
+      sysStream = systemStream || sysStream;
+    }
+    if (!isListening || !systemStream || !audioOnlyStream || window.isSystemSuspended) return;
     try {
       safeCloseSocket(dgSysSocket);
       const sock = new WebSocket(wsUrl, ['token', apiKey]);
@@ -4083,11 +4250,11 @@ async function startDeepgramMic(apiKey) {
   window.activeSysReconnectScheduler = scheduleSysReconnect;
   window.activeSttConnectors = {
     reconnectMic: connectMicSocket,
-    reconnectSys: () => { if (systemStream) connectSysSocket(); }
+    reconnectSys: (freshAudioOnly) => { if (freshAudioOnly || systemStream) connectSysSocket(freshAudioOnly || null); }
   };
-  window.activeDeepgramReconnect = () => {
+  window.activeDeepgramReconnect = (freshAudioOnly) => {
     connectMicSocket();
-    if (systemStream) connectSysSocket();
+    if (freshAudioOnly || systemStream) connectSysSocket(freshAudioOnly || null);
   };
   startAudioWatchdog();
   connectMicSocket();
@@ -4218,6 +4385,7 @@ async function startWhisperMic() {
 }
 
 function stopMic() {
+  micSessionToken++;
   isListening = false;
   isMicStarting = false;
   isSelfHealingRunning = false;
@@ -4476,6 +4644,7 @@ function skipChatGPTPromptPreview() {
   cachedSessionSystemPrompt = null;
   chatgptPromptApproved = true;
   $('chatgptPromptPreview').style.display = 'none';
+  if ($('chatgptPromptText')) $('chatgptPromptText').value = '';
   setStatus('Using active prompt. Starting interview…');
   if (promptPreviewResolve) {
     promptPreviewResolve(true);
@@ -4494,6 +4663,7 @@ async function approveChatGPTPromptPreview() {
   updatePromptStatusUI();
 
   $('chatgptPromptPreview').style.display = 'none';
+  if ($('chatgptPromptText')) $('chatgptPromptText').value = '';
   if (promptPreviewResolve) {
     promptPreviewResolve(true);
     promptPreviewResolve = null;
@@ -4507,6 +4677,7 @@ async function approveChatGPTPromptPreview() {
 
 function cancelChatGPTPromptPreview() {
   $('chatgptPromptPreview').style.display = 'none';
+  if ($('chatgptPromptText')) $('chatgptPromptText').value = '';
   if (promptPreviewResolve) {
     promptPreviewResolve(false); // don't start interview
     promptPreviewResolve = null;
@@ -4632,6 +4803,47 @@ function pushSessionQA(entry) {
   }
 }
 
+function readChunkWithIdleTimeout(reader, signal, idleMs = 18000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const err = new Error('The operation was aborted.');
+      err.name = 'AbortError';
+      reject(err);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      try { reader.cancel().catch(() => {}); } catch (_) {}
+      reject(new Error(`Stream stalled for ${Math.round(idleMs / 1000)}s without new data.`));
+    }, idleMs);
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    reader.read().then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (signal) signal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function askQuestion(qOverride, imageBase64 = null) {
   const qStartTime = Date.now();
   const capturedImages = imageBase64
@@ -4652,6 +4864,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     isGenerating = false;
     $('askBtn').disabled = false;
   }
+  const myRunGen = ++activeAskGeneration;
   isGenerating = true;
   $('askBtn').disabled = true;
   if (!qOverride && $('manualQ')) {
@@ -4659,6 +4872,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
   }
   // Flush speech buffers so old question words never leak into subsequent turns
   finalTranscript = '';
+  pendingTranscriptUiText = '';
   window.currentInterviewerText = '';
   geminiSysCommitted = '';
   geminiSysTurnText = '';
@@ -4724,6 +4938,9 @@ async function askQuestion(qOverride, imageBase64 = null) {
     const ocrPrompt = 'Transcribe only the visible question, options, code, and key text concisely. Plain text only.';
     const tryVision = async (url, key, model, img, isGeminiNative = false) => {
       const visionCtrl = new AbortController();
+      const onParentVisionAbort = () => { try { visionCtrl.abort(); } catch (_) {} };
+      if (currentCtrl.signal.aborted) return '';
+      currentCtrl.signal.addEventListener('abort', onParentVisionAbort, { once: true });
       const visionTimeout = setTimeout(() => visionCtrl.abort(), 5000);
       try {
         const hdrs = isGeminiNative
@@ -4749,6 +4966,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
           body: JSON.stringify(reqBody)
         });
         clearTimeout(visionTimeout);
+        currentCtrl.signal.removeEventListener('abort', onParentVisionAbort);
         if (!r.ok) return '';
         const d = await r.json();
         if (isGeminiNative) {
@@ -4757,6 +4975,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
         return d.choices?.[0]?.message?.content?.trim() || '';
       } catch (err) {
         clearTimeout(visionTimeout);
+        currentCtrl.signal.removeEventListener('abort', onParentVisionAbort);
         return '';
       }
     };
@@ -4764,10 +4983,12 @@ async function askQuestion(qOverride, imageBase64 = null) {
     const images = Array.isArray(imageBase64) ? imageBase64 : [imageBase64];
     const ocrParts = await Promise.all(images.map(async (img) => {
       try {
+        if (currentCtrl.signal.aborted) return '';
         if (groqKey) {
           const part = await tryVision('https://api.groq.com/openai/v1/chat/completions', groqKey, 'qwen/qwen3.8-27b', img);
           if (part) return part;
         }
+        if (currentCtrl.signal.aborted) return '';
         if (geminiKey) {
           return await tryVision('https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent', geminiKey, 'gemini-2.5-flash', img, true);
         }
@@ -4776,6 +4997,15 @@ async function askQuestion(qOverride, imageBase64 = null) {
       }
       return '';
     }));
+    if (currentCtrl.signal.aborted) {
+      clearTimeout(watchdogTimer);
+      if (activeAbortController === currentCtrl) {
+        isGenerating = false;
+        $('askBtn').disabled = false;
+        activeAbortController = null;
+      }
+      return;
+    }
     let extractedText = '';
     ocrParts.forEach((part, idx) => {
       if (part) extractedText += (images.length > 1 ? `\n\n--- Part ${idx + 1} ---\n` : '') + part;
@@ -4868,10 +5098,11 @@ async function askQuestion(qOverride, imageBase64 = null) {
   let activeAbortCleanup = null;
   setStatus('Generating answer…');
   const controlTimerInterval = setInterval(() => {
-    if (!isGenerating) {
+    if (myRunGen !== activeAskGeneration || !isGenerating) {
       clearInterval(controlTimerInterval);
       return;
     }
+    if (document.documentElement.classList.contains('ctrl-hidden')) return;
     const sec = ((Date.now() - qStartTime) / 1000).toFixed(1);
     if (isCurrentlyReasoning) {
       setStatus(`🤔 ${effectiveProvider.toUpperCase()} is reasoning… (${sec}s)`);
@@ -5012,6 +5243,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
           }
         }
       } catch (e) {
+        if (e && e.name === 'AbortError') throw e;
         console.warn('[DeepSeek Web Search/Fetch failed gracefully]:', e.message);
       }
     }
@@ -5343,123 +5575,154 @@ async function askQuestion(qOverride, imageBase64 = null) {
       }
     };
 
+    let thinkState = 0; // 0: no <think> seen, 1: inside <think>, 2: closed </think>
+    let thinkSearchFrom = 0;
+    let visibleStartIdx = 0;
+
+    const processSseLine = (rawLine) => {
+      const line = rawLine.trimEnd();
+      if (line.startsWith(': keep-alive')) {
+        setStatus(`⏳ ${effectiveProvider.toUpperCase()} is queued on their cloud (holding connection open…)`);
+        return;
+      }
+      if (!line.startsWith('data:')) return;
+      const dataStr = line.slice(5).trim();
+      if (!dataStr || dataStr === '[DONE]') return;
+      try {
+        const p = JSON.parse(dataStr);
+
+        // Detect prompt cache hits from OpenAI or DeepSeek usage
+        if (p.usage) {
+          const cached = p.usage.prompt_tokens_details?.cached_tokens ?? p.usage.prompt_cache_hit_tokens ?? 0;
+          if (cached > 0) cachedTokensFound = cached;
+        }
+        if (p.response?.usage) {
+          const cached = p.response.usage.input_tokens_details?.cached_tokens ?? 0;
+          if (cached > 0) cachedTokensFound = cached;
+        }
+
+        let chunk = '';
+        if (nativeGeminiModeActive) {
+          const gem = parseNativeGeminiSseEvent(p);
+          if (gem.error) streamError = gem.error;
+          if (gem.cachedTokens > 0) cachedTokensFound = gem.cachedTokens;
+          if (gem.reasoningDelta) {
+            rawAccumulatedReasoning += gem.reasoningDelta;
+            markReasoningActive();
+          }
+          chunk = gem.textDelta;
+        } else if (responsesModeActive) {
+          // OpenAI Responses API event stream
+          if (p.type === 'response.output_text.delta') {
+            chunk = p.delta || '';
+          } else if (
+            p.type === 'response.reasoning_summary_text.delta' ||
+            (p.type === 'response.output_item.added' && p.item?.type === 'reasoning')
+          ) {
+            if (p.delta) rawAccumulatedReasoning += p.delta;
+            markReasoningActive();
+          } else if (p.type === 'response.failed' || p.type === 'error') {
+            streamError = p.response?.error?.message || p.error?.message || p.message || 'Responses API stream error';
+          }
+        } else {
+          chunk = p.choices?.[0]?.delta?.content || (typeof p.choices?.[0]?.text === 'string' ? p.choices[0].text : '');
+        }
+
+        // Live indicator if reasoning model is streaming reasoning tokens (Cerebras delta.reasoning, DeepSeek delta.reasoning_content)
+        const reasoningDelta = p.choices?.[0]?.delta?.reasoning_content || p.choices?.[0]?.delta?.reasoning;
+        if (reasoningDelta) {
+          rawAccumulatedReasoning += reasoningDelta;
+          markReasoningActive();
+        }
+
+        if (chunk) {
+          rawAccumulatedAnswer += chunk;
+
+          // Incremental O(1) <think>...</think> state machine
+          if (thinkState === 0) {
+            const winStart = Math.max(0, rawAccumulatedAnswer.length - chunk.length - 8);
+            const openIdx = rawAccumulatedAnswer.indexOf('<think>', winStart);
+            if (openIdx >= 0) {
+              thinkState = 1;
+              thinkSearchFrom = openIdx + 7;
+              markReasoningActive();
+            }
+          }
+          if (thinkState === 1) {
+            const closeStart = Math.max(thinkSearchFrom, rawAccumulatedAnswer.length - chunk.length - 9);
+            const closeIdx = rawAccumulatedAnswer.indexOf('</think>', closeStart);
+            if (closeIdx >= 0) {
+              thinkState = 2;
+              visibleStartIdx = closeIdx + 8;
+              if (isCurrentlyReasoning) {
+                isCurrentlyReasoning = false;
+                ipcRenderer.send('reasoning-status', { isReasoning: false });
+              }
+            } else {
+              markReasoningActive();
+            }
+          }
+
+          const currentVisibleAnswer = thinkState === 1
+            ? ''
+            : (visibleStartIdx > 0 ? rawAccumulatedAnswer.slice(visibleStartIdx) : rawAccumulatedAnswer);
+
+          if (currentVisibleAnswer.length > cleanAnswerStreamed) {
+            if (isCurrentlyReasoning) {
+              isCurrentlyReasoning = false;
+              ipcRenderer.send('reasoning-status', { isReasoning: false });
+            }
+            const newDelta = currentVisibleAnswer.slice(cleanAnswerStreamed);
+            cleanAnswerStreamed = currentVisibleAnswer.length;
+            ipcRenderer.send('answer-chunk', newDelta);
+            const nowTime = Date.now();
+            if (!document.documentElement.classList.contains('ctrl-hidden') && (lastCtrlLiveUpdate === 0 || nowTime - lastCtrlLiveUpdate > 75)) {
+              lastCtrlLiveUpdate = nowTime;
+              const liveAns = $('ctrlLiveAnswer');
+              if (liveAns) {
+                liveAns.textContent = currentVisibleAnswer.length > 300 ? '…' + currentVisibleAnswer.slice(-300) : currentVisibleAnswer;
+              }
+              const manualLive = $('manualLiveAnswer');
+              const manualBadge = $('manualOutputBadge');
+              if (manualLive) {
+                manualLive.textContent = currentVisibleAnswer;
+                requestAnimationFrame(() => {
+                  if (manualLive.isConnected && !document.documentElement.classList.contains('ctrl-hidden')) {
+                    manualLive.scrollTop = manualLive.scrollHeight;
+                  }
+                });
+              }
+              if (manualBadge) manualBadge.textContent = '⚡ Streaming…';
+            }
+          }
+        }
+      } catch {}
+    };
+
     while (true) {
       let readRes;
       if (prefetchedFirstRead) {
         readRes = prefetchedFirstRead;
         prefetchedFirstRead = null;
       } else {
-        readRes = await reader.read();
+        readRes = await readChunkWithIdleTimeout(reader, currentCtrl.signal, 18000);
       }
       const { done, value } = readRes;
-      if (done) break;
+      if (done) {
+        buf += decoder.decode();
+        if (buf.trim()) {
+          for (const remLine of buf.split('\n')) {
+            if (remLine.trim()) processSseLine(remLine);
+          }
+        }
+        buf = '';
+        break;
+      }
       buf += decoder.decode(value, { stream: true });
       const lines = buf.split('\n');
       buf = lines.pop();
-      for (const rawLine of lines) {
-        const line = rawLine.trimEnd();
-        if (line.startsWith(': keep-alive')) {
-          setStatus(`⏳ ${effectiveProvider.toUpperCase()} is queued on their cloud (holding connection open…)`);
-          continue;
-        }
-        if (!line.startsWith('data:')) continue;
-        const dataStr = line.slice(5).trim();
-        if (!dataStr || dataStr === '[DONE]') continue;
-        try {
-          const p = JSON.parse(dataStr);
-
-          // Detect prompt cache hits from OpenAI or DeepSeek usage
-          if (p.usage) {
-            const cached = p.usage.prompt_tokens_details?.cached_tokens ?? p.usage.prompt_cache_hit_tokens ?? 0;
-            if (cached > 0) cachedTokensFound = cached;
-          }
-          if (p.response?.usage) {
-            const cached = p.response.usage.input_tokens_details?.cached_tokens ?? 0;
-            if (cached > 0) cachedTokensFound = cached;
-          }
-
-          let chunk = '';
-          if (nativeGeminiModeActive) {
-            const gem = parseNativeGeminiSseEvent(p);
-            if (gem.error) streamError = gem.error;
-            if (gem.cachedTokens > 0) cachedTokensFound = gem.cachedTokens;
-            if (gem.reasoningDelta) {
-              rawAccumulatedReasoning += gem.reasoningDelta;
-              markReasoningActive();
-            }
-            chunk = gem.textDelta;
-          } else if (responsesModeActive) {
-            // OpenAI Responses API event stream
-            if (p.type === 'response.output_text.delta') {
-              chunk = p.delta || '';
-            } else if (
-              p.type === 'response.reasoning_summary_text.delta' ||
-              (p.type === 'response.output_item.added' && p.item?.type === 'reasoning')
-            ) {
-              if (p.delta) rawAccumulatedReasoning += p.delta;
-              markReasoningActive();
-            } else if (p.type === 'response.failed' || p.type === 'error') {
-              streamError = p.response?.error?.message || p.error?.message || p.message || 'Responses API stream error';
-            }
-          } else {
-            chunk = p.choices?.[0]?.delta?.content || (typeof p.choices?.[0]?.text === 'string' ? p.choices[0].text : '');
-          }
-
-          // Live indicator if reasoning model is streaming reasoning tokens (Cerebras delta.reasoning, DeepSeek delta.reasoning_content)
-          const reasoningDelta = p.choices?.[0]?.delta?.reasoning_content || p.choices?.[0]?.delta?.reasoning;
-          if (reasoningDelta) {
-            rawAccumulatedReasoning += reasoningDelta;
-            markReasoningActive();
-          }
-
-          if (chunk) {
-            rawAccumulatedAnswer += chunk;
-
-            // Determine visible answer (stripping <think>...</think> if present)
-            let currentVisibleAnswer = '';
-            if (!rawAccumulatedAnswer.includes('<think>')) {
-              currentVisibleAnswer = rawAccumulatedAnswer;
-            } else if (rawAccumulatedAnswer.includes('</think>')) {
-              currentVisibleAnswer = rawAccumulatedAnswer.split('</think>')[1] || '';
-              if (isCurrentlyReasoning) {
-                isCurrentlyReasoning = false;
-                ipcRenderer.send('reasoning-status', { isReasoning: false });
-              }
-            } else {
-              // Still inside <think>...</think>
-              markReasoningActive();
-            }
-
-            if (currentVisibleAnswer.length > cleanAnswerStreamed) {
-              if (isCurrentlyReasoning) {
-                isCurrentlyReasoning = false;
-                ipcRenderer.send('reasoning-status', { isReasoning: false });
-              }
-              const newDelta = currentVisibleAnswer.slice(cleanAnswerStreamed);
-              cleanAnswerStreamed = currentVisibleAnswer.length;
-              ipcRenderer.send('answer-chunk', newDelta);
-              const nowTime = Date.now();
-              if (!document.documentElement.classList.contains('ctrl-hidden') && (lastCtrlLiveUpdate === 0 || nowTime - lastCtrlLiveUpdate > 75)) {
-                lastCtrlLiveUpdate = nowTime;
-                const liveAns = $('ctrlLiveAnswer');
-                if (liveAns) {
-                  liveAns.textContent = currentVisibleAnswer.length > 300 ? '…' + currentVisibleAnswer.slice(-300) : currentVisibleAnswer;
-                }
-                const manualLive = $('manualLiveAnswer');
-                const manualBadge = $('manualOutputBadge');
-                if (manualLive) {
-                  manualLive.textContent = currentVisibleAnswer;
-                  requestAnimationFrame(() => {
-                    if (manualLive.isConnected && !document.documentElement.classList.contains('ctrl-hidden')) {
-                      manualLive.scrollTop = manualLive.scrollHeight;
-                    }
-                  });
-                }
-                if (manualBadge) manualBadge.textContent = '⚡ Streaming…';
-              }
-            }
-          }
-        } catch {}
+      for (let l = 0; l < lines.length; l++) {
+        processSseLine(lines[l]);
       }
     }
     
@@ -5493,6 +5756,7 @@ async function askQuestion(qOverride, imageBase64 = null) {
     bumpUsage();
     let cacheInfo = cachedTokensFound > 0 ? ` ⚡ (Cache Hit: ${cachedTokensFound} tokens)` : '';
     setStatus(`✓ Answer ready in ${totalSec}s — ${currentSessionQA.length} Q&A this session${cacheInfo}`);
+    const renderedCtrlHtml = renderControlMarkdown(fullAnswer);
     const liveAns = $('ctrlLiveAnswer');
     if (liveAns) {
       liveAns.innerHTML = `
@@ -5500,13 +5764,13 @@ async function askQuestion(qOverride, imageBase64 = null) {
           <span style="color:var(--accent);font-weight:600;font-size:12px;">✓ Answer Complete (${totalSec}s)</span>
           <span style="font-size:10px;color:var(--text3);">${fullAnswer.length} chars</span>
         </div>
-        <div style="color:var(--text);font-size:12px;line-height:1.45;max-height:350px;overflow-y:auto;padding:8px;background:rgba(0,0,0,0.3);border:1px solid var(--border);border-radius:5px;user-select:text;">${renderControlMarkdown(fullAnswer)}</div>
+        <div style="color:var(--text);font-size:12px;line-height:1.45;max-height:350px;overflow-y:auto;padding:8px;background:rgba(0,0,0,0.3);border:1px solid var(--border);border-radius:5px;user-select:text;">${renderedCtrlHtml}</div>
       `;
     }
     const manualLive = $('manualLiveAnswer');
     const manualBadge = $('manualOutputBadge');
     if (manualLive) {
-      manualLive.innerHTML = renderControlMarkdown(fullAnswer);
+      manualLive.innerHTML = renderedCtrlHtml;
     }
     if (manualBadge) {
       manualBadge.innerHTML = `<span style="color:var(--accent);font-weight:600;">✓ Complete (${totalSec}s)</span>`;
@@ -5590,6 +5854,7 @@ function autoSaveSession() {
 }
 
 function clearAll() {
+  activeAskGeneration++;
   if (activeAbortController) {
     try { activeAbortController.abort(); } catch(e){}
     activeAbortController = null;
@@ -5602,6 +5867,7 @@ function clearAll() {
   $('transcript').innerHTML = '<span class="t-placeholder">Transcript will appear here…</span>';
   $('manualQ').value = '';
   finalTranscript = '';
+  pendingTranscriptUiText = '';
   window.currentInterviewerText = '';
   geminiSysCommitted = '';
   geminiSysTurnText = '';
@@ -5641,7 +5907,10 @@ async function loadSessions() {
   window._sessions = summaries;
 }
 
+let sessionViewerRenderToken = 0;
+
 function closeSessionModal() {
+  sessionViewerRenderToken++;
   const modal = $('sessionViewerModal');
   if (modal) modal.style.display = 'none';
   const content = $('sessionViewerContent');
@@ -5652,67 +5921,112 @@ async function resolveFullSession(i) {
   const cached = window._sessions && window._sessions[i];
   if (cached && Array.isArray(cached.qa)) return cached;
   const full = await ipcRenderer.invoke('get-session-by-index', i);
-  if (full && window._sessions) window._sessions[i] = full;
+  if (full && window._sessions) {
+    for (let k = 0; k < window._sessions.length; k++) {
+      if (k !== i && window._sessions[k] && Array.isArray(window._sessions[k].qa)) {
+        window._sessions[k] = {
+          index: k,
+          id: window._sessions[k].id,
+          name: window._sessions[k].name,
+          date: window._sessions[k].date,
+          role: window._sessions[k].role,
+          company: window._sessions[k].company,
+          qaCount: window._sessions[k].qa.length
+        };
+      }
+    }
+    window._sessions[i] = full;
+  }
   return full || cached || null;
 }
 
+function renderSessionItemsSlice(qaList, startIdx, endIdx, lastTimeState) {
+  let html = '';
+  let lastItemTime = lastTimeState.lastTime;
+  const limit = Math.min(endIdx, qaList.length);
+  for (let idx = startIdx; idx < limit; idx++) {
+    const item = qaList[idx];
+    if (!item || typeof item !== 'object') continue;
+    if (item.role === 'candidate') {
+      html += `<div style="color:var(--accent); margin-bottom:15px; background:rgba(29, 158, 117, 0.1); padding:10px; border-radius:6px; border-left:3px solid var(--accent);"><b>👤 Candidate:</b><br/>${esc(item.text)}</div>`;
+      continue;
+    }
+    let dur = item.durationSec;
+    if ((dur === undefined || dur === null || dur === '') && item.time && lastItemTime) {
+      const ts = new Date(item.time).getTime();
+      const delta = Number.isFinite(ts) ? ((ts - lastItemTime) / 1000) : NaN;
+      if (delta > 0 && delta < 180) dur = delta.toFixed(1);
+    }
+    if (item.time) {
+      const ts = new Date(item.time).getTime();
+      if (Number.isFinite(ts)) lastItemTime = ts;
+    }
+    const hasDur = dur !== undefined && dur !== null && dur !== '';
+    const timeBadge = hasDur ? `<span style="font-size:10px; font-family:Consolas,monospace; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.35); padding:1px 6px; border-radius:4px; margin-left:8px;">⏱️ ${esc(dur)}s</span>` : '';
+
+    if (item.question) {
+      html += `<div style="color:#f59e0b; margin-bottom:5px; background:rgba(245, 158, 11, 0.1); padding:10px; border-radius:6px 6px 0 0; border-left:3px solid #f59e0b; display:flex; justify-content:space-between; align-items:flex-start;"><div><b>🎤 Interviewer:</b><br/>${esc(item.question)}</div>${timeBadge}</div>`;
+    }
+    if (item.screenshot) {
+      const paths = String(item.screenshot).split(';').map(p => p.trim()).filter(p => /\.(?:jpe?g|png|webp)$/i.test(p));
+      if (paths.length > 0) {
+        html += `<div style="margin:-2px 0 8px 0; background:rgba(16,185,129,0.08); padding:8px 10px; border-radius:4px; font-size:12px; border-left:3px solid #10b981;">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
+            <span style="color:#34d399; font-weight:600;">📸 Captured Screen (${paths.length} Part${paths.length > 1 ? 's' : ''})</span>
+            <div style="display:flex; gap:8px;">
+              ${paths.map((p, pIdx) => `<a href="#" data-shot-path="${esc(p)}" onclick="ipcRenderer.send('open-screenshot-file', this.dataset.shotPath); return false;" style="color:#60a5fa; text-decoration:underline; font-size:11px;">Open Part ${pIdx + 1} ↗</a>`).join(' ')}
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            ${paths.map((p, pIdx) => {
+              const fileUrl = encodeURI('file:///' + p.replace(/\\/g, '/').replace(/^\/+/, ''));
+              return `<img loading="lazy" src="${esc(fileUrl)}" alt="Screenshot Part ${pIdx + 1}" title="Click to expand/collapse" onclick="this.style.maxHeight = this.style.maxHeight === 'none' ? '260px' : 'none';" style="width:100%; max-height:260px; object-fit:contain; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background:#000; cursor:pointer;" />`;
+            }).join('')}
+          </div>
+        </div>`;
+      }
+    }
+    if (item.answer) {
+      html += `<div style="color:#60a5fa; margin-bottom:20px; background:rgba(96, 165, 250, 0.1); padding:10px; border-radius:0 0 6px 6px; border-left:3px solid #60a5fa;"><b>🤖 AI Answer:</b><br/>${esc(item.answer)}</div>`;
+    }
+  }
+  lastTimeState.lastTime = lastItemTime;
+  return html;
+}
+
 async function viewSession(i) {
+  const token = ++sessionViewerRenderToken;
   const s = await resolveFullSession(i);
-  if (!s) return;
+  if (!s || token !== sessionViewerRenderToken) return;
 
   $('sessionViewerTitle').textContent = buildSessionName(s);
   const qaList = Array.isArray(s.qa) ? s.qa : [];
   $('sessionViewerHint').textContent = (s.role || 'General') + ' · ' + qaList.length + ' interaction' + (qaList.length === 1 ? '' : 's');
 
-  let html = '';
-  let lastItemTime = null;
-  qaList.forEach(item => {
-    if (!item || typeof item !== 'object') return;
-    if (item.role === 'candidate') {
-      html += `<div style="color:var(--accent); margin-bottom:15px; background:rgba(29, 158, 117, 0.1); padding:10px; border-radius:6px; border-left:3px solid var(--accent);"><b>👤 Candidate:</b><br/>${esc(item.text)}</div>`;
-    } else {
-      let dur = item.durationSec;
-      if (!dur && item.time && lastItemTime) {
-        const delta = ((new Date(item.time).getTime() - lastItemTime) / 1000).toFixed(1);
-        if (delta > 0 && delta < 180) dur = delta;
-      }
-      if (item.time) lastItemTime = new Date(item.time).getTime();
-      const timeBadge = dur ? `<span style="font-size:10px; font-family:Consolas,monospace; font-weight:700; color:#38bdf8; background:rgba(56,189,248,0.14); border:1px solid rgba(56,189,248,0.35); padding:1px 6px; border-radius:4px; margin-left:8px;">⏱️ ${esc(dur)}s</span>` : '';
-
-      if (item.question) {
-        html += `<div style="color:#f59e0b; margin-bottom:5px; background:rgba(245, 158, 11, 0.1); padding:10px; border-radius:6px 6px 0 0; border-left:3px solid #f59e0b; display:flex; justify-content:space-between; align-items:flex-start;"><div><b>🎤 Interviewer:</b><br/>${esc(item.question)}</div>${timeBadge}</div>`;
-      }
-      if (item.screenshot) {
-        const paths = String(item.screenshot).split(';').filter(p => /\.(?:jpe?g|png|webp)$/i.test(p.trim()));
-        if (paths.length > 0) {
-          html += `<div style="margin:-2px 0 8px 0; background:rgba(16,185,129,0.08); padding:8px 10px; border-radius:4px; font-size:12px; border-left:3px solid #10b981;">
-            <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; margin-bottom:6px;">
-              <span style="color:#34d399; font-weight:600;">📸 Captured Screen (${paths.length} Part${paths.length > 1 ? 's' : ''})</span>
-              <div style="display:flex; gap:8px;">
-                ${paths.map((p, pIdx) => `<a href="#" data-shot-path="${esc(p)}" onclick="ipcRenderer.send('open-screenshot-file', this.dataset.shotPath); return false;" style="color:#60a5fa; text-decoration:underline; font-size:11px;">Open Part ${pIdx + 1} ↗</a>`).join(' ')}
-              </div>
-            </div>
-            <div style="display:flex; flex-direction:column; gap:8px;">
-              ${paths.map((p, pIdx) => {
-                const fileUrl = encodeURI('file:///' + p.replace(/\\/g, '/').replace(/^\/+/, ''));
-                return `<img loading="lazy" src="${esc(fileUrl)}" alt="Screenshot Part ${pIdx + 1}" title="Click to expand/collapse" onclick="this.style.maxHeight = this.style.maxHeight === 'none' ? '260px' : 'none';" style="width:100%; max-height:260px; object-fit:contain; border-radius:6px; border:1px solid rgba(255,255,255,0.12); background:#000; cursor:pointer;" />`;
-              }).join('')}
-            </div>
-          </div>`;
-        }
-      }
-      if (item.answer) {
-        html += `<div style="color:#60a5fa; margin-bottom:20px; background:rgba(96, 165, 250, 0.1); padding:10px; border-radius:0 0 6px 6px; border-left:3px solid #60a5fa;"><b>🤖 AI Answer:</b><br/>${esc(item.answer)}</div>`;
-      }
-    }
-  });
-
-  $('sessionViewerContent').innerHTML = html;
+  const container = $('sessionViewerContent');
+  const timeState = { lastTime: null };
+  const FIRST_BATCH = 12;
+  const CHUNK_BATCH = 15;
+  container.innerHTML = renderSessionItemsSlice(qaList, 0, FIRST_BATCH, timeState);
   $('sessionViewerModal').style.display = 'flex';
 
   $('downloadSessionBtn').onclick = () => {
     exportSession(i);
   };
+
+  if (qaList.length > FIRST_BATCH) {
+    let offset = FIRST_BATCH;
+    const appendNextBatch = () => {
+      if (token !== sessionViewerRenderToken || !container.isConnected) return;
+      const sliceHtml = renderSessionItemsSlice(qaList, offset, offset + CHUNK_BATCH, timeState);
+      if (sliceHtml) container.insertAdjacentHTML('beforeend', sliceHtml);
+      offset += CHUNK_BATCH;
+      if (offset < qaList.length) {
+        requestAnimationFrame(appendNextBatch);
+      }
+    };
+    requestAnimationFrame(appendNextBatch);
+  }
 }
 
 async function exportSession(i) {
@@ -5823,6 +6137,13 @@ ipcRenderer.on('overlay-visibility', (_, v) => {
 ipcRenderer.on('opacity-changed', (_, pct) => {
   $('opacitySlider').value = pct;
   $('opacityVal').textContent = pct + '%';
+});
+ipcRenderer.on('opacity-updated', (_, val) => {
+  const pct = Math.round(Number(val) * 100);
+  if (Number.isFinite(pct)) {
+    $('opacitySlider').value = pct;
+    $('opacityVal').textContent = pct + '%';
+  }
 });
 
 function setStatus(msg) { $('statusMsg').textContent = msg; }
@@ -5947,9 +6268,10 @@ function renderControlMarkdown(md) {
   }
   flushTable();
   if (inList) html += '</ul>';
-  codeBlocks.forEach((block, i) => {
-    html = html.replace(cbPrefix + i + cbSuffix, () => block);
-  });
+  if (codeBlocks.length > 0) {
+    const escapedPrefix = cbPrefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    html = html.replace(new RegExp(escapedPrefix + '(\\d+)' + cbSuffix, 'g'), (_, idx) => codeBlocks[Number(idx)] || '');
+  }
   return html;
 }
 
