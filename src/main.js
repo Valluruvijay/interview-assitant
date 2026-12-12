@@ -495,7 +495,10 @@ function createOverlay() {
   // Do NOT call hide() on it: a hide -> show cycle leaves a non-activating
   // window without mouse input.
   overlayWin.webContents.on('did-finish-load', () => {
+    const s = loadSettings();
     applyContentProtection(overlayWin);
+    safeSend(overlayWin, 'set-theme', s.theme || 'dark');
+    if (s.fontSize) safeSend(overlayWin, 'set-fontsize', s.fontSize);
     safeSend(overlayWin, 'auto-send-state', lastAutoSendState);
     safeSend(overlayWin, 'anti-tab-shield-state', antiTabSwitchShield);
     safeSend(overlayWin, 'overlay-visibility', false);
@@ -1377,6 +1380,11 @@ ipcMain.handle('get-session-by-index', (_, index) => {
 });
 ipcMain.handle('get-settings', () => loadSettings());
 ipcMain.handle('save-settings', (_, s) => { saveSettings(s); return true; });
+ipcMain.handle('save-settings-patch', (_, patch) => {
+  if (!patch || typeof patch !== 'object') return false;
+  saveSettings({ ...loadSettings(), ...patch });
+  return true;
+});
 ipcMain.handle('get-env-config', () => {
   const settings = loadSettings();
   return {
@@ -1564,8 +1572,18 @@ ipcMain.on('reasoning-status', (_, data) => {
   safeSend(overlayWin, 'reasoning-status', data);
   mobileMirror?.onReasoningStatus(data);
 });
-ipcMain.on('overlay-theme', (_, theme) => safeSend(overlayWin, 'set-theme', theme));
-ipcMain.on('overlay-fontsize', (_, size) => safeSend(overlayWin, 'set-fontsize', size));
+ipcMain.on('overlay-theme', (_, theme) => {
+  const validTheme = (theme === 'light' || theme === 'midnight') ? theme : 'dark';
+  saveSettings({ ...loadSettings(), theme: validTheme });
+  safeSend(overlayWin, 'set-theme', validTheme);
+});
+ipcMain.on('overlay-fontsize', (_, size) => {
+  const parsed = parseInt(size, 10);
+  if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 28) {
+    saveSettings({ ...loadSettings(), fontSize: parsed });
+    safeSend(overlayWin, 'set-fontsize', parsed);
+  }
+});
 
 ipcMain.handle('get-mobile-mirror-info', async (_, preferredIp) => {
   if (!mobileMirror) return { running: false };

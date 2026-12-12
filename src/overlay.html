@@ -1148,10 +1148,16 @@ function changeOverlayOpacity(val) {
   ipcRenderer.send('set-opacity', op);
 }
 
+let explicitThemeSet = false;
+let explicitFontSizeSet = false;
+
 // Sync initial opacity, theme & active model from settings
 ipcRenderer.invoke('get-settings').then(settings => {
-  if (settings && settings.theme) {
+  if (settings && settings.theme && !explicitThemeSet) {
     applyOverlayTheme(settings.theme);
+  }
+  if (settings && settings.fontSize && !explicitFontSizeSet) {
+    document.documentElement.style.setProperty('--fs', settings.fontSize + 'px');
   }
   if (settings && settings.opacity !== undefined) {
     const pct = Math.round(settings.opacity * 100);
@@ -2197,10 +2203,12 @@ function applyOverlayTheme(theme) {
 }
 
 ipcRenderer.on('set-theme', (_, theme) => {
+  explicitThemeSet = true;
   applyOverlayTheme(theme);
 });
 
 ipcRenderer.on('set-fontsize', (_, size) => {
+  explicitFontSizeSet = true;
   document.documentElement.style.setProperty('--fs', size + 'px');
 });
 

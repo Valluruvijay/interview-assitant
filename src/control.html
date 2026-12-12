@@ -625,9 +625,9 @@ html.ctrl-hidden .mic-orb.active,html.ctrl-hidden .wave-bar,html.ctrl-hidden .lo
     <div class="sec">
       <div class="lbl">Overlay Theme</div>
       <div class="pill-row" id="themeRow">
-        <div class="pill active" onclick="setTheme(this,'dark')">Dark</div>
-        <div class="pill" onclick="setTheme(this,'midnight')">Midnight</div>
-        <div class="pill" onclick="setTheme(this,'light')">Light</div>
+        <div class="pill active" data-theme="dark" onclick="setTheme(this,'dark')">Dark</div>
+        <div class="pill" data-theme="midnight" onclick="setTheme(this,'midnight')">Midnight</div>
+        <div class="pill" data-theme="light" onclick="setTheme(this,'light')">Light</div>
       </div>
     </div>
     <div class="sec">
@@ -1738,6 +1738,7 @@ async function mockAskQuestion(question) {
 
   if (s.opacity) { $('opacitySlider').value = Math.round(s.opacity * 100); $('opacityVal').textContent = Math.round(s.opacity * 100) + '%'; }
   if (s.fontSize) { $('fsSlider').value = s.fontSize; $('fsVal').textContent = s.fontSize + 'px'; }
+  syncThemePills(s.theme);
     if (s.silenceThresholdDb !== undefined) {
     silenceThresholdDb = Number(s.silenceThresholdDb);
     $('silenceSlider').value = silenceThresholdDb;
@@ -1794,7 +1795,7 @@ function flushPendingSettings() {
   const patch = pendingSettingsPatch;
   pendingSettingsPatch = {};
   if (!patch || Object.keys(patch).length === 0) return;
-  ipcRenderer.invoke('get-settings').then(s => ipcRenderer.invoke('save-settings', { ...s, ...patch })).catch(() => {});
+  ipcRenderer.invoke('save-settings-patch', patch).catch(() => {});
 }
 
 function saveApiKey() {
@@ -5747,9 +5748,10 @@ function setOpacity(v) {
   saveS({ opacity: v / 100 });
 }
 function setFontSize(v) {
-  $('fsVal').textContent = v + 'px';
-  ipcRenderer.send('overlay-fontsize', parseInt(v));
-  saveS({ fontSize: parseInt(v) });
+  const parsed = parseInt(v, 10);
+  $('fsVal').textContent = parsed + 'px';
+  ipcRenderer.send('overlay-fontsize', parsed);
+  if (pendingSettingsPatch) delete pendingSettingsPatch.fontSize;
 }
 function setSilenceThreshold(v) {
   silenceThresholdDb = Number(v);
@@ -5762,11 +5764,19 @@ function setDelayThreshold(v) {
   $('delayVal').textContent = Number(v).toFixed(1) + ' s';
   saveS({ silenceDelayMs });
 }
+function syncThemePills(theme) {
+  const target = (theme === 'light' || theme === 'midnight') ? theme : 'dark';
+  const row = $('themeRow');
+  if (!row) return;
+  row.querySelectorAll('.pill').forEach(p => {
+    p.classList.toggle('active', p.dataset.theme === target);
+  });
+}
 function setTheme(el, theme) {
-  $('themeRow').querySelectorAll('.pill').forEach(p => p.classList.remove('active'));
-  el.classList.add('active');
-  ipcRenderer.send('overlay-theme', theme);
-  saveS({ theme });
+  const validTheme = (theme === 'light' || theme === 'midnight') ? theme : 'dark';
+  syncThemePills(validTheme);
+  ipcRenderer.send('overlay-theme', validTheme);
+  if (pendingSettingsPatch) delete pendingSettingsPatch.theme;
 }
 function moveToDisplay(index) {
   ipcRenderer.send('move-overlay-to-display', parseInt(index));
